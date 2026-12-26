@@ -18,9 +18,9 @@ object AppConfig {
 
     const val DEFAULT_HOST = "127.0.0.1"
     const val DEFAULT_PORT = 8080
-    const val DEFAULT_WIDTH = 720
+    const val DEFAULT_WIDTH = 540
     const val DEFAULT_HEIGHT = 1280
-    const val DEFAULT_DPI = 280
+    const val DEFAULT_DPI = 210
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -55,7 +55,7 @@ object AppConfig {
             val realH = maxOf(bounds.width(), bounds.height())
             if (realW > 0 && realH > 0) {
                 val computed = (width.toLong() * realH / realW).toInt()
-                (computed and 1.inv()).coerceIn(960, 2400)
+                (computed and 1.inv()).coerceIn(720, 1800)
             } else {
                 DEFAULT_HEIGHT
             }
