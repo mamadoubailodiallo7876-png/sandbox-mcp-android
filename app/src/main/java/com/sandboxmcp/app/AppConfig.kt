@@ -13,6 +13,8 @@ object AppConfig {
     private const val KEY_HEIGHT = "display_height"
     private const val KEY_DPI = "display_dpi"
     private const val KEY_PINNED_APPS = "pinned_apps"
+    private const val KEY_SANDBOX_USER_ID = "sandbox_user_id"
+    private const val KEY_ISOLATION_ENABLED = "isolation_enabled"
 
     const val DEFAULT_HOST = "127.0.0.1"
     const val DEFAULT_PORT = 8080
@@ -62,7 +64,6 @@ object AppConfig {
         }
     }
 
-
     fun getDisplayDpi(context: Context): Int = prefs(context).getInt(KEY_DPI, DEFAULT_DPI)
 
     fun getMcpUrl(context: Context): String = "http://$DEFAULT_HOST:${getPort(context)}/mcp"
@@ -87,5 +88,18 @@ object AppConfig {
         val current = getPinnedApps(context).toMutableSet()
         current.remove(packageName)
         setPinnedApps(context, current)
+    }
+
+    fun getSandboxUserId(context: Context): Int = prefs(context).getInt(KEY_SANDBOX_USER_ID, -1)
+
+    fun setSandboxUserId(context: Context, userId: Int) {
+        prefs(context).edit().putInt(KEY_SANDBOX_USER_ID, userId).apply()
+    }
+
+    fun isIsolationEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ISOLATION_ENABLED, true)
+
+    fun setIsolationEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ISOLATION_ENABLED, enabled).apply()
     }
 }

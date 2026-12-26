@@ -69,6 +69,7 @@ class MainActivity : AppCompatActivity() {
         setupBackNavigation()
 
         updateCommandText()
+        updateProfileStatus()
         observeState()
         startPreviewLoop()
         showScreen(Screen.HOME)
@@ -78,13 +79,17 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         ShizukuBridge.refreshStatus()
         updateNotificationStatus()
+        updateProfileStatus()
         reloadAppDrawer()
         applyImmersiveMode(currentScreen == Screen.DISPLAY)
     }
 
     private fun setupNavigation() {
         binding.btnQuickToggle.setOnClickListener { toggleService() }
-        binding.btnOpenSettings.setOnClickListener { showScreen(Screen.SETTINGS) }
+        binding.btnOpenSettings.setOnClickListener {
+            updateProfileStatus()
+            showScreen(Screen.SETTINGS)
+        }
         binding.btnCloseSettings.setOnClickListener { showScreen(Screen.HOME) }
         binding.btnGoToApps.setOnClickListener { showScreen(Screen.HOME) }
         binding.btnEmptyAddApps.setOnClickListener { showAppPickerDialog() }
@@ -101,6 +106,47 @@ class MainActivity : AppCompatActivity() {
     private fun setupSettingsActions() {
         binding.btnShizuku.setOnClickListener {
             ShizukuBridge.requestPermission()
+        }
+
+        binding.btnInitProfile.setOnClickListener {
+            if (!ShizukuBridge.status.value.serviceBound) {
+                Toast.makeText(this, "Connecte d'abord Shizuku.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            lifecycleScope.launch {
+                binding.tvProfileStatus.text = "Création / vérification du profil isolé..."
+                val (uid, err) = ShizukuBridge.ensureIsolatedProfile()
+                updateProfileStatus()
+                if (uid > 0) {
+                    Toast.makeText(this@MainActivity, "Profil isolé prêt (userId=$uid)", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this@MainActivity, "Erreur : $err", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
+        binding.btnResetProfile.setOnClickListener {
+            if (!ShizukuBridge.status.value.serviceBound) {
+                Toast.makeText(this, "Connecte d'abord Shizuku.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Réinitialiser le profil isolé ?")
+                .setMessage("Toutes les données et comptes des applications clonées dans SandboxMCP seront supprimés (tes vraies applications ne sont pas touchées).")
+                .setPositiveButton("Supprimer") { _, _ ->
+                    lifecycleScope.launch {
+                        val res = ShizukuBridge.deleteIsolatedProfile()
+                        updateProfileStatus()
+                        if (res.exitCode == 0) {
+                            Toast.makeText(this@MainActivity, "Profil isolé réinitialisé.", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val err = res.stderr.ifBlank { res.stdout }.trim()
+                            Toast.makeText(this@MainActivity, "Échec : $err", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+                .setNegativeButton("Annuler", null)
+                .show()
         }
 
         binding.btnToggleService.setOnClickListener {
@@ -307,7 +353,8 @@ class MainActivity : AppCompatActivity() {
             val etSearch = dialogView.findViewById<EditText>(R.id.etSearchApps)
             val rvPicker = dialogView.findViewById<RecyclerView>(R.id.rvPickerApps)
 
-            val adapter = PickerAppAdapter(allApps, AppConfig.getPinnedApps(this@MainActivity))
+            val previous = AppConfig.getPinnedApps(this@MainActivity)
+            val adapter = PickerAppAdapter(allApps, previous)
             rvPicker.layoutManager = LinearLayoutManager(this@MainActivity)
             rvPicker.adapter = adapter
 
@@ -320,13 +367,39 @@ class MainActivity : AppCompatActivity() {
             })
 
             MaterialAlertDialogBuilder(this@MainActivity)
-                .setTitle("Ajouter des applications")
+                .setTitle("Importer des applications (isolées)")
                 .setView(dialogView)
                 .setPositiveButton("Enregistrer") { _, _ ->
                     val selected = adapter.getSelectedPackages()
+                    val newlyAdded = selected - previous
                     AppConfig.setPinnedApps(this@MainActivity, selected)
                     AppLogs.log("Tiroir mis à jour (${selected.size} app(s))")
                     reloadAppDrawer()
+
+                    if (newlyAdded.isNotEmpty() && ShizukuBridge.status.value.serviceBound && AppConfig.isIsolationEnabled(this@MainActivity)) {
+                        lifecycleScope.launch {
+                            val (uid, err) = ShizukuBridge.ensureIsolatedProfile()
+                            updateProfileStatus()
+                            if (uid <= 0) {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "Profil isolé indisponible : $err",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                return@launch
+                            }
+                            var okCount = 0
+                            for (pkg in newlyAdded) {
+                                val res = ShizukuBridge.installAppInProfile(pkg, uid)
+                                if (res.exitCode == 0) okCount++
+                            }
+                            Toast.makeText(
+                                this@MainActivity,
+                                "$okCount/${newlyAdded.size} app(s) clonée(s) en compte séparé (userId=$uid)",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
                 }
                 .setNegativeButton("Annuler", null)
                 .show()
@@ -337,7 +410,7 @@ class MainActivity : AppCompatActivity() {
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, 1, 0, "Ouvrir")
         popup.menu.add(0, 2, 1, "Arrêter (force-stop)")
-        popup.menu.add(0, 3, 2, "Retirer")
+        popup.menu.add(0, 3, 2, "Retirer (et supprimer ses données isolées)")
         popup.menu.add(0, 4, 3, "Ajouter / gérer les apps")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
@@ -347,6 +420,12 @@ class MainActivity : AppCompatActivity() {
                     AppConfig.removePinnedApp(this, app.packageName)
                     AppLogs.log("Retiré du tiroir : ${app.label}")
                     reloadAppDrawer()
+                    val uid = AppConfig.getSandboxUserId(this)
+                    if (uid > 0 && ShizukuBridge.status.value.serviceBound) {
+                        lifecycleScope.launch {
+                            ShizukuBridge.uninstallAppFromProfile(app.packageName, uid)
+                        }
+                    }
                 }
                 4 -> showAppPickerDialog()
             }
@@ -375,8 +454,9 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this@MainActivity, "Impossible de démarrer l'écran virtuel.", Toast.LENGTH_SHORT).show()
                 return@launch
             }
-            AppLogs.log("Lancement : ${app.label} → displayId=$displayId")
+            AppLogs.log("Lancement isolé : ${app.label} → displayId=$displayId")
             val res = ShizukuBridge.launchApp(app.packageName, displayId)
+            updateProfileStatus()
             if (res.exitCode == 0) {
                 showScreen(Screen.DISPLAY)
                 delay(350)
@@ -430,6 +510,15 @@ class MainActivity : AppCompatActivity() {
             "Accès notifications : actif (lecture & réponse en arrière-plan)"
         } else {
             "Accès notifications : désactivé (optionnel pour list/reply_notification)"
+        }
+    }
+
+    private fun updateProfileStatus() {
+        val uid = AppConfig.getSandboxUserId(this)
+        binding.tvProfileStatus.text = if (uid > 0) {
+            "Actif • userId=$uid (données & comptes séparés du système principal)"
+        } else {
+            "Non créé (sera créé automatiquement lors de l'import ou du lancement d'une app)"
         }
     }
 
