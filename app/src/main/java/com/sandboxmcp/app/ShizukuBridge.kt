@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.IBinder
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,14 +38,15 @@ data class ShizukuStatus(
 )
 
 /**
- * Coordinates Shizuku permission, UserService binding, and privileged sandbox commands
- * (launch app on virtual display, tap, swipe, type, screencap, UI dump).
+ * Coordinates Shizuku permission, UserService binding, isolated Android profile management,
+ * and privileged sandbox commands (clone app, launch app on virtual display, tap, swipe, etc.).
  */
 object ShizukuBridge {
     private const val REQUEST_CODE_SHIZUKU = 1001
     private const val UI_DUMP_PATH = "/data/local/tmp/sandbox_ui.xml"
     private const val SCREENSHOT_PATH = "/data/local/tmp/sandbox_screen.png"
     private const val CHUNK_SIZE = 192 * 1024 // 192 KB raw bytes -> safe under Binder 1 MB limit
+    private const val PROFILE_NAME = "SandboxMCP"
 
     private var appContext: Context? = null
     private var shellService: IShellService? = null
@@ -192,6 +194,117 @@ object ShizukuBridge {
         }
     }
 
+    /**
+     * Parses `pm list users` into a map of userId -> userName.
+     */
+    private suspend fun listAndroidUsers(): Map<Int, String> {
+        val res = exec("pm list users")
+        if (res.exitCode != 0) return emptyMap()
+        val regex = Regex("""UserInfo\{(\d+):([^:]*):""")
+        val result = mutableMapOf<Int, String>()
+        res.stdout.lineSequence().forEach { line ->
+            val m = regex.find(line)
+            if (m != null) {
+                val id = m.groupValues[1].toIntOrNull()
+                val name = m.groupValues[2]
+                if (id != null) {
+                    result[id] = name
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * Ensures a dedicated isolated Android profile exists and is started.
+     * Returns Pair(userId, null) on success or Pair(-1, errorMessage) on failure.
+     * Never silently falls back to user 0.
+     */
+    suspend fun ensureIsolatedProfile(): Pair<Int, String?> {
+        val ctx = appContext ?: return -1 to "Contexte indisponible"
+        if (shellService == null) return -1 to "Shizuku non connecté"
+
+        val existingUsers = listAndroidUsers()
+        val savedId = AppConfig.getSandboxUserId(ctx)
+        if (savedId > 0 && existingUsers.containsKey(savedId)) {
+            exec("am start-user $savedId")
+            return savedId to null
+        }
+
+        val namedMatch = existingUsers.entries.firstOrNull { (id, name) ->
+            id > 0 && name.equals(PROFILE_NAME, ignoreCase = true)
+        }
+        if (namedMatch != null) {
+            AppConfig.setSandboxUserId(ctx, namedMatch.key)
+            exec("am start-user ${namedMatch.key}")
+            AppLogs.log("Profil isolé existant détecté (userId=${namedMatch.key})")
+            return namedMatch.key to null
+        }
+
+        // Try creating an isolated profile (Clone -> Managed -> Legacy Managed -> Secondary User)
+        val createCommands = listOf(
+            "pm create-user --profileOf 0 --user-type android.os.usertype.profile.CLONE $PROFILE_NAME",
+            "pm create-user --profileOf 0 --user-type android.os.usertype.profile.MANAGED $PROFILE_NAME",
+            "pm create-user --profileOf 0 --managed $PROFILE_NAME",
+            "pm create-user $PROFILE_NAME"
+        )
+
+        val idRegex = Regex("""created user id (\d+)""", RegexOption.IGNORE_CASE)
+        var lastError = ""
+        for (cmd in createCommands) {
+            val res = exec(cmd)
+            val combined = "${res.stdout}\n${res.stderr}".trim()
+            val match = idRegex.find(combined)
+            val createdId = match?.groupValues?.get(1)?.toIntOrNull()
+            if (res.exitCode == 0 && createdId != null && createdId > 0) {
+                AppConfig.setSandboxUserId(ctx, createdId)
+                exec("am start-user $createdId")
+                delay(400)
+                AppLogs.log("Profil isolé créé (userId=$createdId)")
+                return createdId to null
+            }
+            if (combined.isNotBlank()) {
+                lastError = combined
+            }
+        }
+
+        val errMsg = lastError.ifBlank { "Impossible de créer un profil Android isolé sur cet appareil." }
+        AppLogs.log("Échec création profil isolé : $errMsg")
+        return -1 to errMsg
+    }
+
+    suspend fun installAppInProfile(packageName: String, userId: Int): CommandResult {
+        val check = exec("pm list packages --user $userId ${shellQuote(packageName)}")
+        val alreadyInstalled = check.exitCode == 0 &&
+            check.stdout.lineSequence().any { it.trim() == "package:$packageName" }
+        if (alreadyInstalled) {
+            return CommandResult(0, "Déjà installé dans user $userId", "")
+        }
+        val res = exec("pm install-existing --user $userId ${shellQuote(packageName)}")
+        if (res.exitCode == 0) {
+            AppLogs.log("App isolée installée : $packageName (userId=$userId)")
+        }
+        return res
+    }
+
+    suspend fun uninstallAppFromProfile(packageName: String, userId: Int): CommandResult {
+        return exec("pm uninstall --user $userId ${shellQuote(packageName)}")
+    }
+
+    suspend fun deleteIsolatedProfile(): CommandResult {
+        val ctx = appContext ?: return CommandResult(-1, "", "Contexte indisponible")
+        val userId = AppConfig.getSandboxUserId(ctx)
+        if (userId <= 0) {
+            return CommandResult(0, "Aucun profil isolé actif", "")
+        }
+        val res = exec("pm remove-user $userId")
+        if (res.exitCode == 0) {
+            AppConfig.setSandboxUserId(ctx, -1)
+            AppLogs.log("Profil isolé supprimé (userId=$userId)")
+        }
+        return res
+    }
+
     suspend fun listApps(includeSystem: Boolean = false): List<AppInfo> = withContext(Dispatchers.IO) {
         val ctx = appContext ?: return@withContext emptyList()
         val pm = ctx.packageManager
@@ -216,26 +329,53 @@ object ShizukuBridge {
 
     suspend fun launchApp(packageName: String, displayId: Int): CommandResult {
         val ctx = appContext
+        val isolated = ctx != null && AppConfig.isIsolationEnabled(ctx)
+
+        val targetUserId = if (isolated) {
+            val (uid, err) = ensureIsolatedProfile()
+            if (uid <= 0) {
+                return CommandResult(-1, "", "Profil isolé indisponible : $err")
+            }
+            val installRes = installAppInProfile(packageName, uid)
+            if (installRes.exitCode != 0) {
+                val installErr = installRes.stderr.ifBlank { installRes.stdout }.trim()
+                return CommandResult(-1, "", "Échec clonage dans le profil isolé (user $uid) : $installErr")
+            }
+            uid
+        } else {
+            0
+        }
+
         val component = ctx?.packageManager
             ?.getLaunchIntentForPackage(packageName)
             ?.component
             ?.flattenToShortString()
 
         val targetComponent = component ?: run {
-            val res = exec("cmd package resolve-activity --brief ${shellQuote(packageName)} | tail -n 1")
+            val res = exec("cmd package resolve-activity --brief --user $targetUserId ${shellQuote(packageName)} | tail -n 1")
             res.stdout.trim().takeIf { it.contains("/") }.orEmpty()
         }
 
-        val cmd = if (targetComponent.isNotBlank()) {
-            "am start --display $displayId -n ${shellQuote(targetComponent)}"
-        } else {
-            "monkey -p ${shellQuote(packageName)} -c android.intent.category.LAUNCHER 1"
+        if (targetComponent.isBlank()) {
+            return CommandResult(-1, "", "Activité principale introuvable pour $packageName")
         }
+
+        val cmd = "am start --user $targetUserId --display $displayId -n ${shellQuote(targetComponent)}"
         return exec(cmd)
     }
 
     suspend fun stopApp(packageName: String): CommandResult {
-        return exec("am force-stop ${shellQuote(packageName)}")
+        val ctx = appContext
+        val userId = if (ctx != null && AppConfig.isIsolationEnabled(ctx)) {
+            AppConfig.getSandboxUserId(ctx)
+        } else {
+            -1
+        }
+        return if (userId > 0) {
+            exec("am force-stop --user $userId ${shellQuote(packageName)}")
+        } else {
+            exec("am force-stop ${shellQuote(packageName)}")
+        }
     }
 
     suspend fun tap(x: Int, y: Int, displayId: Int): CommandResult {
