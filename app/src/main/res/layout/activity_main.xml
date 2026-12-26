@@ -138,122 +138,59 @@
         </FrameLayout>
     </LinearLayout>
 
-    <!-- VUE 2 : AFFICHAGE PLEIN ÉCRAN DE L'APPLICATION LANCÉE (sans aucun élément par-dessus) -->
-    <LinearLayout
+    <!-- VUE 2 : AFFICHAGE PLEIN ÉCRAN INTEGRAL DE L'APPLICATION (sans barre haut ni bas) -->
+    <FrameLayout
         android:id="@+id/viewScreen"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="#000000"
-        android:orientation="vertical"
         android:visibility="gone">
 
-        <FrameLayout
+        <ImageView
+            android:id="@+id/ivPreview"
             android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:background="#000000">
-
-            <ImageView
-                android:id="@+id/ivPreview"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:clickable="true"
-                android:contentDescription="Affichage de l'application sur l'écran virtuel"
-                android:focusable="true"
-                android:scaleType="fitCenter" />
-
-            <LinearLayout
-                android:id="@+id/layoutScreenEmpty"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:background="#CC020617"
-                android:gravity="center"
-                android:orientation="vertical"
-                android:padding="24dp">
-
-                <TextView
-                    android:id="@+id/tvScreenEmptyTitle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Écran virtuel inactif"
-                    android:textColor="#F8FAFC"
-                    android:textSize="16sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvScreenEmptyHint"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:gravity="center"
-                    android:text="Lance une application depuis l'accueil pour l'afficher ici."
-                    android:textColor="#94A3B8"
-                    android:textSize="13sp" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnGoToApps"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
-                    android:text="Retour aux apps" />
-            </LinearLayout>
-        </FrameLayout>
+            android:layout_height="match_parent"
+            android:clickable="true"
+            android:contentDescription="Affichage de l'application sur l'écran virtuel"
+            android:focusable="true"
+            android:scaleType="fitCenter" />
 
         <LinearLayout
-            android:id="@+id/screenNavBar"
+            android:id="@+id/layoutScreenEmpty"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="#0F172A"
+            android:layout_height="match_parent"
+            android:background="#CC020617"
             android:gravity="center"
-            android:orientation="horizontal"
-            android:paddingHorizontal="6dp"
-            android:paddingVertical="4dp">
+            android:orientation="vertical"
+            android:padding="24dp">
+
+            <TextView
+                android:id="@+id/tvScreenEmptyTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Écran virtuel inactif"
+                android:textColor="#F8FAFC"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvScreenEmptyHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center"
+                android:text="Lance une application depuis l'accueil pour l'afficher ici."
+                android:textColor="#94A3B8"
+                android:textSize="13sp" />
 
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnKeyBack"
-                style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="0dp"
+                android:id="@+id/btnGoToApps"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:minWidth="0dp"
-                android:text="◀ Retour"
-                android:textColor="#E2E8F0"
-                android:textSize="12sp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnKeyHome"
-                style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:minWidth="0dp"
-                android:text="● Accueil"
-                android:textColor="#E2E8F0"
-                android:textSize="12sp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnKeyRecents"
-                style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:minWidth="0dp"
-                android:text="■ Récents"
-                android:textColor="#E2E8F0"
-                android:textSize="12sp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnTypeText"
-                style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:minWidth="0dp"
-                android:text="⌨ Texte"
-                android:textColor="#38BDF8"
-                android:textSize="12sp" />
+                android:layout_marginTop="14dp"
+                android:text="Retour aux apps" />
         </LinearLayout>
-    </LinearLayout>
+    </FrameLayout>
 
     <!-- VUE 3 : PARAMÈTRES -->
     <LinearLayout

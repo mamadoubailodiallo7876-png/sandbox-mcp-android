@@ -2,6 +2,7 @@ package com.sandboxmcp.app
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.view.WindowManager
 import java.security.SecureRandom
 
 object AppConfig {
@@ -41,7 +42,26 @@ object AppConfig {
 
     fun getDisplayWidth(context: Context): Int = prefs(context).getInt(KEY_WIDTH, DEFAULT_WIDTH)
 
-    fun getDisplayHeight(context: Context): Int = prefs(context).getInt(KEY_HEIGHT, DEFAULT_HEIGHT)
+    fun getDisplayHeight(context: Context): Int {
+        val saved = prefs(context).getInt(KEY_HEIGHT, -1)
+        if (saved > 0) return saved
+        val width = getDisplayWidth(context)
+        return try {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val bounds = wm.maximumWindowMetrics.bounds
+            val realW = minOf(bounds.width(), bounds.height())
+            val realH = maxOf(bounds.width(), bounds.height())
+            if (realW > 0 && realH > 0) {
+                val computed = (width.toLong() * realH / realW).toInt()
+                (computed and 1.inv()).coerceIn(960, 2400)
+            } else {
+                DEFAULT_HEIGHT
+            }
+        } catch (_: Throwable) {
+            DEFAULT_HEIGHT
+        }
+    }
+
 
     fun getDisplayDpi(context: Context): Int = prefs(context).getInt(KEY_DPI, DEFAULT_DPI)
 
