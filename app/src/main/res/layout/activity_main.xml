@@ -138,7 +138,7 @@
         </FrameLayout>
     </LinearLayout>
 
-    <!-- VUE 2 : AFFICHAGE PLEIN ÉCRAN DE L'APPLICATION LANCÉE -->
+    <!-- VUE 2 : AFFICHAGE PLEIN ÉCRAN DE L'APPLICATION LANCÉE (sans aucun élément par-dessus) -->
     <LinearLayout
         android:id="@+id/viewScreen"
         android:layout_width="match_parent"
@@ -197,22 +197,6 @@
                     android:layout_marginTop="14dp"
                     android:text="Retour aux apps" />
             </LinearLayout>
-
-            <!-- Bouton discret flottant pour revenir à la grille d'apps -->
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnCloseScreen"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="wrap_content"
-                android:layout_height="36dp"
-                android:layout_gravity="top|end"
-                android:layout_margin="10dp"
-                android:alpha="0.82"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="12dp"
-                android:text="✕ Apps"
-                android:textSize="12sp" />
         </FrameLayout>
 
         <LinearLayout
@@ -271,7 +255,7 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- VUE 3 : PARAMÈTRES & AUTRES FONCTIONNALITÉS -->
+    <!-- VUE 3 : PARAMÈTRES -->
     <LinearLayout
         android:id="@+id/viewSettings"
         android:layout_width="match_parent"
@@ -289,14 +273,15 @@
             android:paddingTop="12dp"
             android:paddingBottom="8dp">
 
-            <com.google.android.material.button.MaterialButton
+            <ImageButton
                 android:id="@+id/btnCloseSettings"
-                style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="0dp"
-                android:text="← Retour"
-                android:textColor="#E2E8F0" />
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Retour"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_arrow_back" />
 
             <TextView
                 android:layout_width="0dp"
@@ -320,54 +305,6 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
                 android:padding="16dp">
-
-                <!-- Actions rapides -->
-                <com.google.android.material.card.MaterialCardView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="12dp"
-                    app:cardBackgroundColor="#1E293B"
-                    app:cardCornerRadius="14dp"
-                    app:strokeWidth="0dp">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:padding="14dp">
-
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:text="Applications &amp; Écran"
-                            android:textColor="#F8FAFC"
-                            android:textSize="15sp"
-                            android:textStyle="bold" />
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:orientation="horizontal">
-
-                            <com.google.android.material.button.MaterialButton
-                                android:id="@+id/btnAddApps"
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="+ Gérer les apps" />
-
-                            <com.google.android.material.button.MaterialButton
-                                android:id="@+id/btnOpenScreen"
-                                style="@style/Widget.Material3.Button.OutlinedButton"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="8dp"
-                                android:text="Voir l'écran"
-                                android:textColor="#E2E8F0" />
-                        </LinearLayout>
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
 
                 <!-- Shizuku Card -->
                 <com.google.android.material.card.MaterialCardView
