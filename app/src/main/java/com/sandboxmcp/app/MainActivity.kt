@@ -24,6 +24,9 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -76,6 +79,7 @@ class MainActivity : AppCompatActivity() {
         ShizukuBridge.refreshStatus()
         updateNotificationStatus()
         reloadAppDrawer()
+        applyImmersiveMode(currentScreen == Screen.DISPLAY)
     }
 
     private fun setupNavigation() {
@@ -141,18 +145,27 @@ class MainActivity : AppCompatActivity() {
         binding.viewScreen.visibility = if (screen == Screen.DISPLAY) View.VISIBLE else View.GONE
         binding.viewSettings.visibility = if (screen == Screen.SETTINGS) View.VISIBLE else View.GONE
 
+        applyImmersiveMode(screen == Screen.DISPLAY)
+
         if (screen == Screen.DISPLAY) {
             refreshPreviewOnce()
         }
     }
 
+    private fun applyImmersiveMode(immersive: Boolean) {
+        WindowCompat.setDecorFitsSystemWindows(window, !immersive)
+        val controller = WindowInsetsControllerCompat(window, binding.root)
+        if (immersive) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun setupInteractiveScreen() {
-        binding.btnKeyBack.setOnClickListener { sendVirtualKey("back") }
-        binding.btnKeyHome.setOnClickListener { sendVirtualKey("home") }
-        binding.btnKeyRecents.setOnClickListener { sendVirtualKey("recents") }
-        binding.btnTypeText.setOnClickListener { showTypeTextDialog() }
-
         var downX = 0f
         var downY = 0f
         var downTime = 0L
@@ -192,7 +205,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 ShizukuBridge.swipe(start.first, start.second, end.first, end.second, durationMs, displayId)
             }
-            delay(180)
+            delay(120)
             refreshPreviewOnce()
         }
     }
@@ -220,50 +233,6 @@ class MainActivity : AppCompatActivity() {
         val x = (relX * displayW).toInt().coerceIn(0, displayW - 1)
         val y = (relY * displayH).toInt().coerceIn(0, displayH - 1)
         return x to y
-    }
-
-    private fun sendVirtualKey(key: String) {
-        val displayId = SandboxDisplayManager.displayId.value
-        if (!SandboxService.isRunning.value || displayId < 0) {
-            Toast.makeText(this, "Exécute d'abord l'écran virtuel.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (!ShizukuBridge.status.value.serviceBound) {
-            Toast.makeText(this, "Connecte d'abord Shizuku.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        lifecycleScope.launch {
-            ShizukuBridge.pressKey(key, displayId)
-            delay(200)
-            refreshPreviewOnce()
-        }
-    }
-
-    private fun showTypeTextDialog() {
-        val displayId = SandboxDisplayManager.displayId.value
-        if (!SandboxService.isRunning.value || displayId < 0 || !ShizukuBridge.status.value.serviceBound) {
-            Toast.makeText(this, "Connecte Shizuku et exécute l'écran virtuel d'abord.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val input = EditText(this).apply {
-            hint = "Texte à saisir dans l'application..."
-            setPadding(48, 32, 48, 32)
-        }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Saisir du texte")
-            .setView(input)
-            .setPositiveButton("Envoyer") { _, _ ->
-                val text = input.text?.toString().orEmpty()
-                if (text.isNotEmpty()) {
-                    lifecycleScope.launch {
-                        ShizukuBridge.typeText(text, displayId)
-                        delay(200)
-                        refreshPreviewOnce()
-                    }
-                }
-            }
-            .setNegativeButton("Annuler", null)
-            .show()
     }
 
     private fun toggleService() {
@@ -410,7 +379,7 @@ class MainActivity : AppCompatActivity() {
             val res = ShizukuBridge.launchApp(app.packageName, displayId)
             if (res.exitCode == 0) {
                 showScreen(Screen.DISPLAY)
-                delay(450)
+                delay(350)
                 refreshPreviewOnce()
             } else {
                 val err = res.stderr.ifBlank { res.stdout }.trim()
@@ -538,7 +507,7 @@ class MainActivity : AppCompatActivity() {
             while (isActive) {
                 if (SandboxService.isRunning.value && currentScreen == Screen.DISPLAY) {
                     refreshPreviewOnce()
-                    delay(200)
+                    delay(100)
                 } else {
                     delay(800)
                 }
