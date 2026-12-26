@@ -1,0 +1,459 @@
+package com.sandboxmcp.app
+
+import android.content.Context
+import io.ktor.http.HttpStatusCode
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.application.call
+import io.ktor.server.application.install
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.ApplicationEngine
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.request.receive
+import io.ktor.server.response.respond
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.routing
+import kotlinx.coroutines.delay
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+
+/**
+ * Local Streamable HTTP MCP server (JSON-RPC 2.0) bound strictly to 127.0.0.1.
+ * Intended to be called by Claude Code running in Termux on the same phone.
+ */
+class McpServer(private val context: Context) {
+
+    private var engine: ApplicationEngine? = null
+    private val jsonFormat = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = false
+        encodeDefaults = true
+    }
+
+    val isRunning: Boolean
+        get() = engine != null
+
+    fun start() {
+        if (engine != null) return
+
+        val port = AppConfig.getPort(context)
+        engine = embeddedServer(CIO, host = AppConfig.DEFAULT_HOST, port = port) {
+            install(ContentNegotiation) {
+                json(jsonFormat)
+            }
+
+            routing {
+                get("/health") {
+                    call.respond(
+                        HttpStatusCode.OK,
+                        buildJsonObject {
+                            put("status", "ok")
+                            put("displayId", SandboxDisplayManager.displayId.value)
+                            put("shizukuReady", ShizukuBridge.status.value.serviceBound)
+                        }
+                    )
+                }
+
+                post("/mcp") {
+                    val expectedToken = AppConfig.getToken(this@McpServer.context)
+                    val authHeader = call.request.headers["Authorization"]
+                    if (authHeader != "Bearer $expectedToken") {
+                        call.respond(
+                            HttpStatusCode.Unauthorized,
+                            buildJsonObject {
+                                put("error", "Unauthorized: missing or invalid Bearer token")
+                            }
+                        )
+                        return@post
+                    }
+
+                    val body = try {
+                        call.receive<JsonObject>()
+                    } catch (t: Throwable) {
+                        call.respond(
+                            HttpStatusCode.BadRequest,
+                            rpcError(null, -32700, "JSON invalide: ${t.message}")
+                        )
+                        return@post
+                    }
+
+                    val id = body["id"]
+                    val method = body["method"]?.jsonPrimitive?.contentOrNull
+                    val params = body["params"]?.jsonObject
+
+                    val response: JsonObject? = when (method) {
+                        "initialize" -> buildJsonObject {
+                            put("jsonrpc", "2.0")
+                            if (id != null) put("id", id)
+                            putJsonObject("result") {
+                                put("protocolVersion", "2025-03-26")
+                                putJsonObject("capabilities") {
+                                    putJsonObject("tools") {}
+                                }
+                                putJsonObject("serverInfo") {
+                                    put("name", "sandbox-mcp-android")
+                                    put("version", "1.0.0")
+                                }
+                            }
+                        }
+
+                        "notifications/initialized" -> null
+
+                        "ping" -> buildJsonObject {
+                            put("jsonrpc", "2.0")
+                            if (id != null) put("id", id)
+                            putJsonObject("result") {}
+                        }
+
+                        "tools/list" -> buildJsonObject {
+                            put("jsonrpc", "2.0")
+                            if (id != null) put("id", id)
+                            putJsonObject("result") {
+                                put("tools", buildToolsList())
+                            }
+                        }
+
+                        "tools/call" -> handleToolCall(id, params)
+
+                        else -> rpcError(id, -32601, "Méthode non supportée: $method")
+                    }
+
+                    if (response == null) {
+                        call.respond(HttpStatusCode.Accepted)
+                    } else {
+                        call.respond(HttpStatusCode.OK, response)
+                    }
+                }
+            }
+        }.start(wait = false)
+
+        AppLogs.log("Serveur MCP démarré sur ${AppConfig.getMcpUrl(context)}")
+    }
+
+    fun stop() {
+        engine?.stop(300, 1000)
+        engine = null
+        AppLogs.log("Serveur MCP arrêté")
+    }
+
+    private fun buildToolsList(): JsonArray = buildJsonArray {
+        add(toolDef("list_apps", "Liste les applications installées pouvant être lancées dans le bac à sable.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("include_system") {
+                    put("type", "boolean")
+                    put("description", "Inclure les applications système (défaut: false).")
+                }
+            }
+        }))
+
+        add(toolDef("launch_app", "Lance une application sur l'écran virtuel caché sans toucher à l'écran principal.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("package_name") {
+                    put("type", "string")
+                    put("description", "Nom du package Android (ex. com.android.chrome).")
+                }
+            }
+            putJsonArray("required") { add(JsonPrimitive("package_name")) }
+        }))
+
+        add(toolDef("stop_app", "Arrête de force une application en cours d'exécution.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("package_name") {
+                    put("type", "string")
+                    put("description", "Nom du package Android à arrêter.")
+                }
+            }
+            putJsonArray("required") { add(JsonPrimitive("package_name")) }
+        }))
+
+        add(toolDef("get_ui_tree", "Retourne les éléments visibles (texte, boutons, coordonnées centerX/centerY) de l'écran virtuel.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {}
+        }))
+
+        add(toolDef("get_screenshot", "Capture l'écran virtuel caché au format PNG (image base64).", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {}
+        }))
+
+        add(toolDef("tap", "Simule un clic sur l'écran virtuel caché aux coordonnées (x, y).", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("x") { put("type", "integer") }
+                putJsonObject("y") { put("type", "integer") }
+            }
+            putJsonArray("required") {
+                add(JsonPrimitive("x"))
+                add(JsonPrimitive("y"))
+            }
+        }))
+
+        add(toolDef("swipe", "Simule un glissement / scroll sur l'écran virtuel caché.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("x1") { put("type", "integer") }
+                putJsonObject("y1") { put("type", "integer") }
+                putJsonObject("x2") { put("type", "integer") }
+                putJsonObject("y2") { put("type", "integer") }
+                putJsonObject("duration_ms") {
+                    put("type", "integer")
+                    put("description", "Durée en millisecondes (défaut: 300).")
+                }
+            }
+            putJsonArray("required") {
+                add(JsonPrimitive("x1"))
+                add(JsonPrimitive("y1"))
+                add(JsonPrimitive("x2"))
+                add(JsonPrimitive("y2"))
+            }
+        }))
+
+        add(toolDef("type_text", "Saisit du texte dans le champ actif de l'écran virtuel caché.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("text") { put("type", "string") }
+            }
+            putJsonArray("required") { add(JsonPrimitive("text")) }
+        }))
+
+        add(toolDef("press_key", "Envoie une touche système sur l'écran virtuel (back, home, enter, del, tab, recents ou keycode numérique).", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("key") { put("type", "string") }
+            }
+            putJsonArray("required") { add(JsonPrimitive("key")) }
+        }))
+
+        add(toolDef("list_notifications", "Liste les notifications actives du téléphone (lecture en arrière-plan).", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {}
+        }))
+
+        add(toolDef("reply_notification", "Répond directement à une notification compatible en arrière-plan.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("key") {
+                    put("type", "string")
+                    put("description", "Clé retournée par list_notifications.")
+                }
+                putJsonObject("text") {
+                    put("type", "string")
+                    put("description", "Texte de la réponse.")
+                }
+            }
+            putJsonArray("required") {
+                add(JsonPrimitive("key"))
+                add(JsonPrimitive("text"))
+            }
+        }))
+    }
+
+    private suspend fun handleToolCall(id: JsonElement?, params: JsonObject?): JsonObject {
+        val name = params?.get("name")?.jsonPrimitive?.contentOrNull
+            ?: return rpcError(id, -32602, "Paramètre 'name' manquant")
+        val args = params["arguments"]?.jsonObject ?: buildJsonObject {}
+
+        AppLogs.log("MCP tool → $name")
+
+        return try {
+            val resultContent = when (name) {
+                "list_apps" -> {
+                    val includeSystem = args["include_system"]?.jsonPrimitive?.booleanOrNull ?: false
+                    val apps = ShizukuBridge.listApps(includeSystem)
+                    textResult(jsonFormat.encodeToString(apps))
+                }
+
+                "launch_app" -> {
+                    val pkg = args["package_name"]?.jsonPrimitive?.contentOrNull
+                        ?: return rpcError(id, -32602, "package_name requis")
+                    val displayId = requireReadyDisplayId()
+                        ?: return toolError(id, "Écran virtuel inactif. Démarre le service SandboxMCP.")
+                    val res = ShizukuBridge.launchApp(pkg, displayId)
+                    delay(400)
+                    formatCommandResult(res, "Application '$pkg' lancée sur displayId=$displayId")
+                }
+
+                "stop_app" -> {
+                    val pkg = args["package_name"]?.jsonPrimitive?.contentOrNull
+                        ?: return rpcError(id, -32602, "package_name requis")
+                    requireShizuku() ?: return toolError(id, "Shizuku non connecté.")
+                    val res = ShizukuBridge.stopApp(pkg)
+                    formatCommandResult(res, "Application '$pkg' arrêtée.")
+                }
+
+                "get_ui_tree" -> {
+                    val displayId = requireReadyDisplayId()
+                        ?: return toolError(id, "Écran virtuel inactif.")
+                    val xml = ShizukuBridge.dumpUiTree(displayId)
+                    if (xml.isBlank()) {
+                        return toolError(id, "Impossible de lire l'arbre UI (l'app est peut-être vide ou protégée).")
+                    }
+                    val parsed = UiTreeParser.parseToJson(xml)
+                    textResult(parsed.toString())
+                }
+
+                "get_screenshot" -> {
+                    val displayId = requireReadyDisplayId()
+                        ?: return toolError(id, "Écran virtuel inactif.")
+                    val b64 = ShizukuBridge.captureScreenshotBase64(displayId)
+                        ?: return toolError(id, "Aucune capture disponible (lance d'abord une app ou vérifie FLAG_SECURE).")
+                    buildJsonArray {
+                        add(buildJsonObject {
+                            put("type", "image")
+                            put("data", b64)
+                            put("mimeType", "image/png")
+                        })
+                    }
+                }
+
+                "tap" -> {
+                    val x = args["x"]?.jsonPrimitive?.intOrNull
+                    val y = args["y"]?.jsonPrimitive?.intOrNull
+                    if (x == null || y == null) return rpcError(id, -32602, "x et y requis")
+                    val displayId = requireReadyDisplayId()
+                        ?: return toolError(id, "Écran virtuel inactif.")
+                    val res = ShizukuBridge.tap(x, y, displayId)
+                    formatCommandResult(res, "Tap effectué à ($x, $y) sur displayId=$displayId")
+                }
+
+                "swipe" -> {
+                    val x1 = args["x1"]?.jsonPrimitive?.intOrNull
+                    val y1 = args["y1"]?.jsonPrimitive?.intOrNull
+                    val x2 = args["x2"]?.jsonPrimitive?.intOrNull
+                    val y2 = args["y2"]?.jsonPrimitive?.intOrNull
+                    val duration = args["duration_ms"]?.jsonPrimitive?.intOrNull ?: 300
+                    if (x1 == null || y1 == null || x2 == null || y2 == null) {
+                        return rpcError(id, -32602, "x1, y1, x2, y2 requis")
+                    }
+                    val displayId = requireReadyDisplayId()
+                        ?: return toolError(id, "Écran virtuel inactif.")
+                    val res = ShizukuBridge.swipe(x1, y1, x2, y2, duration, displayId)
+                    formatCommandResult(res, "Swipe ($x1,$y1) -> ($x2,$y2) effectué.")
+                }
+
+                "type_text" -> {
+                    val text = args["text"]?.jsonPrimitive?.contentOrNull
+                        ?: return rpcError(id, -32602, "text requis")
+                    val displayId = requireReadyDisplayId()
+                        ?: return toolError(id, "Écran virtuel inactif.")
+                    val res = ShizukuBridge.typeText(text, displayId)
+                    formatCommandResult(res, "Texte saisi.")
+                }
+
+                "press_key" -> {
+                    val key = args["key"]?.jsonPrimitive?.contentOrNull
+                        ?: return rpcError(id, -32602, "key requis")
+                    val displayId = requireReadyDisplayId()
+                        ?: return toolError(id, "Écran virtuel inactif.")
+                    val res = ShizukuBridge.pressKey(key, displayId)
+                    formatCommandResult(res, "Touche '$key' envoyée.")
+                }
+
+                "list_notifications" -> {
+                    if (!SandboxNotificationListener.isConnected) {
+                        return toolError(id, "Accès aux notifications non activé dans les réglages Android.")
+                    }
+                    val notifs = SandboxNotificationListener.listNotifications()
+                    textResult(jsonFormat.encodeToString(notifs))
+                }
+
+                "reply_notification" -> {
+                    val key = args["key"]?.jsonPrimitive?.contentOrNull
+                        ?: return rpcError(id, -32602, "key requis")
+                    val text = args["text"]?.jsonPrimitive?.contentOrNull
+                        ?: return rpcError(id, -32602, "text requis")
+                    if (!SandboxNotificationListener.isConnected) {
+                        return toolError(id, "Accès aux notifications non activé.")
+                    }
+                    val ok = SandboxNotificationListener.replyToNotification(key, text)
+                    if (!ok) {
+                        return toolError(id, "Impossible de répondre à cette notification.")
+                    }
+                    textResult("Réponse envoyée.")
+                }
+
+                else -> return rpcError(id, -32601, "Tool inconnu: $name")
+            }
+
+            buildJsonObject {
+                put("jsonrpc", "2.0")
+                if (id != null) put("id", id)
+                putJsonObject("result") {
+                    put("content", resultContent)
+                }
+            }
+        } catch (t: Throwable) {
+            AppLogs.log("Erreur tool $name: ${t.message}")
+            toolError(id, t.message ?: "Erreur interne")
+        }
+    }
+
+    private fun requireReadyDisplayId(): Int? {
+        if (!ShizukuBridge.status.value.serviceBound) return null
+        val id = SandboxDisplayManager.displayId.value
+        return if (id >= 0) id else null
+    }
+
+    private fun requireShizuku(): Boolean? {
+        return if (ShizukuBridge.status.value.serviceBound) true else null
+    }
+
+    private fun formatCommandResult(res: CommandResult, successMessage: String): JsonArray {
+        val text = if (res.exitCode == 0) {
+            if (res.stdout.isNotBlank()) "$successMessage\n${res.stdout.trim()}" else successMessage
+        } else {
+            "Erreur (code ${res.exitCode}): ${res.stderr.ifBlank { res.stdout }.trim()}"
+        }
+        return textResult(text)
+    }
+
+    private fun toolDef(name: String, description: String, inputSchema: JsonObject): JsonObject =
+        buildJsonObject {
+            put("name", name)
+            put("description", description)
+            put("inputSchema", inputSchema)
+        }
+
+    private fun textResult(text: String): JsonArray = buildJsonArray {
+        add(buildJsonObject {
+            put("type", "text")
+            put("text", text)
+        })
+    }
+
+    private fun toolError(id: JsonElement?, message: String): JsonObject = buildJsonObject {
+        put("jsonrpc", "2.0")
+        if (id != null) put("id", id)
+        putJsonObject("result") {
+            put("isError", true)
+            put("content", textResult(message))
+        }
+    }
+
+    private fun rpcError(id: JsonElement?, code: Int, message: String): JsonObject = buildJsonObject {
+        put("jsonrpc", "2.0")
+        if (id != null) put("id", id)
+        putJsonObject("error") {
+            put("code", code)
+            put("message", message)
+        }
+    }
+}
