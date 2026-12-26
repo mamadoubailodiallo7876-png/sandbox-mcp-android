@@ -82,11 +82,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnQuickToggle.setOnClickListener { toggleService() }
         binding.btnOpenSettings.setOnClickListener { showScreen(Screen.SETTINGS) }
         binding.btnCloseSettings.setOnClickListener { showScreen(Screen.HOME) }
-        binding.btnCloseScreen.setOnClickListener { showScreen(Screen.HOME) }
         binding.btnGoToApps.setOnClickListener { showScreen(Screen.HOME) }
-        binding.btnOpenScreen.setOnClickListener { showScreen(Screen.DISPLAY) }
-
-        binding.btnAddApps.setOnClickListener { showAppPickerDialog() }
         binding.btnEmptyAddApps.setOnClickListener { showAppPickerDialog() }
 
         binding.btnSetupAction.setOnClickListener {
@@ -373,6 +369,7 @@ class MainActivity : AppCompatActivity() {
         popup.menu.add(0, 1, 0, "Ouvrir")
         popup.menu.add(0, 2, 1, "Arrêter (force-stop)")
         popup.menu.add(0, 3, 2, "Retirer")
+        popup.menu.add(0, 4, 3, "Ajouter / gérer les apps")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> launchAppInSandbox(app)
@@ -382,6 +379,7 @@ class MainActivity : AppCompatActivity() {
                     AppLogs.log("Retiré du tiroir : ${app.label}")
                     reloadAppDrawer()
                 }
+                4 -> showAppPickerDialog()
             }
             true
         }
