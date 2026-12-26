@@ -28,7 +28,6 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.sandboxmcp.app.databinding.ActivityMainBinding
 import kotlinx.coroutines.Dispatchers
@@ -41,14 +40,12 @@ import kotlin.math.hypot
 
 class MainActivity : AppCompatActivity() {
 
-    private enum class Tab { APPS, SCREEN, SETTINGS }
+    private enum class Screen { HOME, DISPLAY, SETTINGS }
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var drawerAdapter: DrawerAppAdapter
 
-    private var currentTab: Tab = Tab.APPS
-    private var isFullscreen: Boolean = false
-    private var activeApp: InstalledAppItem? = null
+    private var currentScreen: Screen = Screen.HOME
 
     private val requestNotifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
@@ -63,7 +60,7 @@ class MainActivity : AppCompatActivity() {
         ShizukuBridge.init(applicationContext)
         maybeRequestPostNotifications()
         setupAppDrawer()
-        setupTabsAndNavigation()
+        setupNavigation()
         setupInteractiveScreen()
         setupSettingsActions()
         setupBackNavigation()
@@ -71,7 +68,7 @@ class MainActivity : AppCompatActivity() {
         updateCommandText()
         observeState()
         startPreviewLoop()
-        selectTab(Tab.APPS)
+        showScreen(Screen.HOME)
     }
 
     override fun onResume() {
@@ -81,15 +78,16 @@ class MainActivity : AppCompatActivity() {
         reloadAppDrawer()
     }
 
-    private fun setupTabsAndNavigation() {
-        binding.btnTabApps.setOnClickListener { selectTab(Tab.APPS) }
-        binding.btnTabScreen.setOnClickListener { selectTab(Tab.SCREEN) }
-        binding.btnTabSettings.setOnClickListener { selectTab(Tab.SETTINGS) }
-
+    private fun setupNavigation() {
         binding.btnQuickToggle.setOnClickListener { toggleService() }
+        binding.btnOpenSettings.setOnClickListener { showScreen(Screen.SETTINGS) }
+        binding.btnCloseSettings.setOnClickListener { showScreen(Screen.HOME) }
+        binding.btnCloseScreen.setOnClickListener { showScreen(Screen.HOME) }
+        binding.btnGoToApps.setOnClickListener { showScreen(Screen.HOME) }
+        binding.btnOpenScreen.setOnClickListener { showScreen(Screen.DISPLAY) }
+
         binding.btnAddApps.setOnClickListener { showAppPickerDialog() }
         binding.btnEmptyAddApps.setOnClickListener { showAppPickerDialog() }
-        binding.btnGoToApps.setOnClickListener { selectTab(Tab.APPS) }
 
         binding.btnSetupAction.setOnClickListener {
             if (!ShizukuBridge.status.value.serviceBound) {
@@ -131,65 +129,29 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackNavigation() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                when {
-                    currentTab == Tab.SCREEN && isFullscreen -> setFullscreen(false)
-                    currentTab != Tab.APPS -> selectTab(Tab.APPS)
-                    else -> {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
-                    }
+                if (currentScreen != Screen.HOME) {
+                    showScreen(Screen.HOME)
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
                 }
             }
         })
     }
 
-    private fun selectTab(tab: Tab) {
-        currentTab = tab
-        if (tab != Tab.SCREEN && isFullscreen) {
-            setFullscreen(false)
-        }
-        binding.tabApps.visibility = if (tab == Tab.APPS) View.VISIBLE else View.GONE
-        binding.tabScreen.visibility = if (tab == Tab.SCREEN) View.VISIBLE else View.GONE
-        binding.tabSettings.visibility = if (tab == Tab.SETTINGS) View.VISIBLE else View.GONE
+    private fun showScreen(screen: Screen) {
+        currentScreen = screen
+        binding.viewHome.visibility = if (screen == Screen.HOME) View.VISIBLE else View.GONE
+        binding.viewScreen.visibility = if (screen == Screen.DISPLAY) View.VISIBLE else View.GONE
+        binding.viewSettings.visibility = if (screen == Screen.SETTINGS) View.VISIBLE else View.GONE
 
-        styleTabButton(binding.btnTabApps, tab == Tab.APPS)
-        styleTabButton(binding.btnTabScreen, tab == Tab.SCREEN)
-        styleTabButton(binding.btnTabSettings, tab == Tab.SETTINGS)
-
-        if (tab == Tab.SCREEN) {
+        if (screen == Screen.DISPLAY) {
             refreshPreviewOnce()
         }
     }
 
-    private fun styleTabButton(button: MaterialButton, selected: Boolean) {
-        if (selected) {
-            button.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#2563EB"))
-            button.setTextColor(Color.WHITE)
-        } else {
-            button.backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
-            button.setTextColor(Color.parseColor("#94A3B8"))
-        }
-    }
-
-    private fun setFullscreen(enabled: Boolean) {
-        isFullscreen = enabled
-        val barVisibility = if (enabled) View.GONE else View.VISIBLE
-        binding.screenTopBar.visibility = barVisibility
-        binding.bottomNavBar.visibility = barVisibility
-        binding.bottomNavDivider.visibility = barVisibility
-        binding.btnExitFullscreen.visibility = if (enabled) View.VISIBLE else View.GONE
-    }
-
     @SuppressLint("ClickableViewAccessibility")
     private fun setupInteractiveScreen() {
-        binding.btnFullscreen.setOnClickListener { setFullscreen(true) }
-        binding.btnExitFullscreen.setOnClickListener { setFullscreen(false) }
-
-        binding.btnStopActiveApp.setOnClickListener {
-            val app = activeApp ?: return@setOnClickListener
-            stopAppInSandbox(app)
-        }
-
         binding.btnKeyBack.setOnClickListener { sendVirtualKey("back") }
         binding.btnKeyHome.setOnClickListener { sendVirtualKey("home") }
         binding.btnKeyRecents.setOnClickListener { sendVirtualKey("recents") }
@@ -267,7 +229,7 @@ class MainActivity : AppCompatActivity() {
     private fun sendVirtualKey(key: String) {
         val displayId = SandboxDisplayManager.displayId.value
         if (!SandboxService.isRunning.value || displayId < 0) {
-            Toast.makeText(this, "Démarre d'abord l'écran virtuel.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Exécute d'abord l'écran virtuel.", Toast.LENGTH_SHORT).show()
             return
         }
         if (!ShizukuBridge.status.value.serviceBound) {
@@ -284,7 +246,7 @@ class MainActivity : AppCompatActivity() {
     private fun showTypeTextDialog() {
         val displayId = SandboxDisplayManager.displayId.value
         if (!SandboxService.isRunning.value || displayId < 0 || !ShizukuBridge.status.value.serviceBound) {
-            Toast.makeText(this, "Connecte Shizuku et démarre l'écran virtuel d'abord.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Connecte Shizuku et exécute l'écran virtuel d'abord.", Toast.LENGTH_SHORT).show()
             return
         }
         val input = EditText(this).apply {
@@ -410,7 +372,7 @@ class MainActivity : AppCompatActivity() {
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, 1, 0, "Ouvrir")
         popup.menu.add(0, 2, 1, "Arrêter (force-stop)")
-        popup.menu.add(0, 3, 2, "Retirer du tiroir")
+        popup.menu.add(0, 3, 2, "Retirer")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> launchAppInSandbox(app)
@@ -428,8 +390,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun launchAppInSandbox(app: InstalledAppItem) {
         if (!ShizukuBridge.status.value.serviceBound) {
-            Toast.makeText(this, "Connecte d'abord Shizuku.", Toast.LENGTH_SHORT).show()
-            selectTab(Tab.SETTINGS)
+            Toast.makeText(this, "Connecte d'abord Shizuku dans Paramètres.", Toast.LENGTH_SHORT).show()
+            showScreen(Screen.SETTINGS)
             return
         }
         lifecycleScope.launch {
@@ -449,10 +411,7 @@ class MainActivity : AppCompatActivity() {
             AppLogs.log("Lancement : ${app.label} → displayId=$displayId")
             val res = ShizukuBridge.launchApp(app.packageName, displayId)
             if (res.exitCode == 0) {
-                activeApp = app
-                binding.tvActiveAppTitle.text = app.label
-                binding.btnStopActiveApp.visibility = View.VISIBLE
-                selectTab(Tab.SCREEN)
+                showScreen(Screen.DISPLAY)
                 delay(450)
                 refreshPreviewOnce()
             } else {
@@ -473,11 +432,6 @@ class MainActivity : AppCompatActivity() {
             if (res.exitCode == 0) {
                 AppLogs.log("Arrêtée : ${app.label}")
                 Toast.makeText(this@MainActivity, "${app.label} arrêtée", Toast.LENGTH_SHORT).show()
-                if (activeApp?.packageName == app.packageName) {
-                    activeApp = null
-                    binding.tvActiveAppTitle.text = "Écran virtuel"
-                    binding.btnStopActiveApp.visibility = View.GONE
-                }
                 delay(250)
                 refreshPreviewOnce()
             } else {
@@ -534,36 +488,26 @@ class MainActivity : AppCompatActivity() {
                         "Actif • ${AppConfig.getMcpUrl(this@MainActivity)} • displayId=$displayId"
                     binding.btnToggleService.text = "Arrêter"
                     binding.btnQuickToggle.text = "Arrêter"
-                    binding.tvHeaderStatus.text = "● Actif • displayId=$displayId"
-                    binding.tvHeaderStatus.setTextColor(Color.parseColor("#4ADE80"))
+                    binding.btnQuickToggle.backgroundTintList =
+                        ColorStateList.valueOf(Color.parseColor("#DC2626"))
+                    binding.btnQuickToggle.setTextColor(Color.WHITE)
                 } else {
                     binding.tvServiceStatus.text = "Arrêté"
-                    binding.btnToggleService.text = "Démarrer"
-                    binding.btnQuickToggle.text = "Démarrer"
-                    binding.tvHeaderStatus.text = if (shizuku.serviceBound) {
-                        "○ Prêt (écran arrêté)"
-                    } else {
-                        "○ Shizuku non connecté"
-                    }
-                    binding.tvHeaderStatus.setTextColor(Color.parseColor("#94A3B8"))
+                    binding.btnToggleService.text = "Exécuter"
+                    binding.btnQuickToggle.text = "Exécuter"
+                    binding.btnQuickToggle.backgroundTintList =
+                        ColorStateList.valueOf(Color.parseColor("#2563EB"))
+                    binding.btnQuickToggle.setTextColor(Color.WHITE)
                     binding.ivPreview.setImageDrawable(null)
                     binding.layoutScreenEmpty.visibility = View.VISIBLE
                 }
 
-                when {
-                    !shizuku.serviceBound -> {
-                        binding.cardSetupBanner.visibility = View.VISIBLE
-                        binding.tvSetupBanner.text = shizuku.detail
-                        binding.btnSetupAction.text = "Connecter"
-                    }
-                    !running -> {
-                        binding.cardSetupBanner.visibility = View.VISIBLE
-                        binding.tvSetupBanner.text = "Écran virtuel arrêté — démarre-le pour afficher tes apps."
-                        binding.btnSetupAction.text = "Démarrer"
-                    }
-                    else -> {
-                        binding.cardSetupBanner.visibility = View.GONE
-                    }
+                if (!shizuku.serviceBound) {
+                    binding.cardSetupBanner.visibility = View.VISIBLE
+                    binding.tvSetupBanner.text = shizuku.detail
+                    binding.btnSetupAction.text = "Connecter"
+                } else {
+                    binding.cardSetupBanner.visibility = View.GONE
                 }
             }
         }
@@ -594,7 +538,7 @@ class MainActivity : AppCompatActivity() {
     private fun startPreviewLoop() {
         lifecycleScope.launch {
             while (isActive) {
-                if (SandboxService.isRunning.value && currentTab == Tab.SCREEN) {
+                if (SandboxService.isRunning.value && currentScreen == Screen.DISPLAY) {
                     refreshPreviewOnce()
                     delay(200)
                 } else {
