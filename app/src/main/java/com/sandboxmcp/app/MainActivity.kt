@@ -49,6 +49,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawerAdapter: DrawerAppAdapter
 
     private var currentScreen: Screen = Screen.HOME
+    private var lastRenderedVersion: Long = -1L
 
     private val requestNotifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
@@ -82,9 +83,16 @@ class MainActivity : AppCompatActivity() {
         updateProfileStatus()
         reloadAppDrawer()
         applyImmersiveMode(currentScreen == Screen.DISPLAY)
+        SandboxDisplayManager.isPreviewActive = (currentScreen == Screen.DISPLAY)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        SandboxDisplayManager.isPreviewActive = false
     }
 
     private fun setupNavigation() {
+        binding.btnAddApps.setOnClickListener { showAppPickerDialog() }
         binding.btnQuickToggle.setOnClickListener { toggleService() }
         binding.btnOpenSettings.setOnClickListener {
             updateProfileStatus()
@@ -191,10 +199,13 @@ class MainActivity : AppCompatActivity() {
         binding.viewScreen.visibility = if (screen == Screen.DISPLAY) View.VISIBLE else View.GONE
         binding.viewSettings.visibility = if (screen == Screen.SETTINGS) View.VISIBLE else View.GONE
 
-        applyImmersiveMode(screen == Screen.DISPLAY)
+        val isDisplay = (screen == Screen.DISPLAY)
+        applyImmersiveMode(isDisplay)
+        SandboxDisplayManager.isPreviewActive = isDisplay
 
-        if (screen == Screen.DISPLAY) {
-            refreshPreviewOnce()
+        if (isDisplay) {
+            SandboxDisplayManager.requestImmediateFrame()
+            lifecycleScope.launch { refreshPreviewIfChanged(force = true) }
         }
     }
 
@@ -251,8 +262,9 @@ class MainActivity : AppCompatActivity() {
             } else {
                 ShizukuBridge.swipe(start.first, start.second, end.first, end.second, durationMs, displayId)
             }
-            delay(120)
-            refreshPreviewOnce()
+            SandboxDisplayManager.requestImmediateFrame()
+            delay(140)
+            refreshPreviewIfChanged()
         }
     }
 
@@ -459,8 +471,8 @@ class MainActivity : AppCompatActivity() {
             updateProfileStatus()
             if (res.exitCode == 0) {
                 showScreen(Screen.DISPLAY)
-                delay(350)
-                refreshPreviewOnce()
+                delay(300)
+                refreshPreviewIfChanged(force = true)
             } else {
                 val err = res.stderr.ifBlank { res.stdout }.trim()
                 AppLogs.log("Erreur lancement ${app.label}: $err")
@@ -480,7 +492,7 @@ class MainActivity : AppCompatActivity() {
                 AppLogs.log("Arrêtée : ${app.label}")
                 Toast.makeText(this@MainActivity, "${app.label} arrêtée", Toast.LENGTH_SHORT).show()
                 delay(250)
-                refreshPreviewOnce()
+                refreshPreviewIfChanged(force = true)
             } else {
                 val err = res.stderr.ifBlank { res.stdout }.trim()
                 AppLogs.log("Erreur arrêt ${app.label}: $err")
@@ -554,6 +566,7 @@ class MainActivity : AppCompatActivity() {
                     binding.btnQuickToggle.backgroundTintList =
                         ColorStateList.valueOf(Color.parseColor("#2563EB"))
                     binding.btnQuickToggle.setTextColor(Color.WHITE)
+                    lastRenderedVersion = -1L
                     binding.ivPreview.setImageDrawable(null)
                     binding.layoutScreenEmpty.visibility = View.VISIBLE
                 }
@@ -579,13 +592,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshPreviewOnce() {
+    private suspend fun refreshPreviewIfChanged(force: Boolean = false) {
         if (!SandboxService.isRunning.value) {
             binding.layoutScreenEmpty.visibility = View.VISIBLE
             return
         }
-        val bmp = SandboxDisplayManager.getLatestBitmapCopy()
+        val ver = SandboxDisplayManager.frameVersion.get()
+        if (!force && ver == lastRenderedVersion) {
+            return
+        }
+        val bmp = withContext(Dispatchers.Default) {
+            SandboxDisplayManager.getLatestBitmapCopy()
+        }
         if (bmp != null) {
+            lastRenderedVersion = ver
             binding.ivPreview.setImageBitmap(bmp)
             binding.layoutScreenEmpty.visibility = View.GONE
         }
@@ -595,10 +615,10 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             while (isActive) {
                 if (SandboxService.isRunning.value && currentScreen == Screen.DISPLAY) {
-                    refreshPreviewOnce()
-                    delay(100)
+                    refreshPreviewIfChanged()
+                    delay(120)
                 } else {
-                    delay(800)
+                    delay(1000)
                 }
             }
         }
