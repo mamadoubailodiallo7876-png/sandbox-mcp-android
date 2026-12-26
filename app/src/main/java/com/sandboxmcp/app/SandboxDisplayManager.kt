@@ -8,24 +8,38 @@ import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Manages the hidden background VirtualDisplay backed by an ImageReader.
- * Apps launched onto this display run invisibly without disturbing the user's main screen.
+ * Throttles frame copies aggressively when preview is hidden to keep CPU/RAM usage near zero.
  */
 object SandboxDisplayManager {
     private const val DISPLAY_NAME = "SandboxMCP_VirtualDisplay"
+    private const val MIN_PREVIEW_INTERVAL_MS = 120L
 
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private var handlerThread: HandlerThread? = null
     private val latestBitmapRef = AtomicReference<Bitmap?>(null)
+
+    @Volatile
+    var isPreviewActive: Boolean = false
+
+    @Volatile
+    private var captureRequested: Boolean = false
+
+    @Volatile
+    private var lastCopyTimeMs: Long = 0L
+
+    val frameVersion = AtomicLong(0L)
 
     private val _displayId = MutableStateFlow(-1)
     val displayId: StateFlow<Int> = _displayId.asStateFlow()
@@ -41,6 +55,10 @@ object SandboxDisplayManager {
         val height = AppConfig.getDisplayHeight(context)
         val dpi = AppConfig.getDisplayDpi(context)
 
+        lastCopyTimeMs = 0L
+        captureRequested = true
+        frameVersion.set(0L)
+
         val thread = HandlerThread("SandboxImageReader").apply { start() }
         handlerThread = thread
         val handler = Handler(thread.looper)
@@ -54,6 +72,16 @@ object SandboxDisplayManager {
             } ?: return@setOnImageAvailableListener
 
             try {
+                val now = SystemClock.uptimeMillis()
+                val needCopy = when {
+                    captureRequested -> true
+                    !isPreviewActive -> latestBitmapRef.get() == null
+                    else -> (now - lastCopyTimeMs) >= MIN_PREVIEW_INTERVAL_MS
+                }
+                if (!needCopy) {
+                    return@setOnImageAvailableListener
+                }
+
                 val plane = image.planes[0]
                 val buffer = plane.buffer
                 val pixelStride = plane.pixelStride
@@ -79,6 +107,9 @@ object SandboxDisplayManager {
                 if (previous != null && previous !== finalBitmap && !previous.isRecycled) {
                     previous.recycle()
                 }
+                lastCopyTimeMs = now
+                captureRequested = false
+                frameVersion.incrementAndGet()
             } catch (_: Throwable) {
                 // Ignore transient frame copy errors during display teardown
             } finally {
@@ -110,6 +141,9 @@ object SandboxDisplayManager {
 
     @Synchronized
     fun stop() {
+        isPreviewActive = false
+        captureRequested = false
+
         virtualDisplay?.release()
         virtualDisplay = null
 
@@ -123,11 +157,16 @@ object SandboxDisplayManager {
         if (prev != null && !prev.isRecycled) {
             prev.recycle()
         }
+        frameVersion.set(0L)
 
         if (_displayId.value != -1) {
             AppLogs.log("Écran virtuel arrêté (displayId=${_displayId.value})")
         }
         _displayId.value = -1
+    }
+
+    fun requestImmediateFrame() {
+        captureRequested = true
     }
 
     fun getLatestBitmapCopy(): Bitmap? {
@@ -141,6 +180,7 @@ object SandboxDisplayManager {
     }
 
     fun capturePngBase64(quality: Int = 85): String? {
+        captureRequested = true
         val bmp = getLatestBitmapCopy() ?: return null
         return try {
             ByteArrayOutputStream().use { out ->
