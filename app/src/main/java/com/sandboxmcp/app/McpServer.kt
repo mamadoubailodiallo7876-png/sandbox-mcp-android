@@ -152,12 +152,16 @@ class McpServer(private val context: Context) {
     }
 
     private fun buildToolsList(): JsonArray = buildJsonArray {
-        add(toolDef("list_apps", "Liste les applications installées pouvant être lancées dans le bac à sable.", buildJsonObject {
+        add(toolDef("list_apps", "Liste les applications installées (et indique celles ajoutées au tiroir d'applications).", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
                 putJsonObject("include_system") {
                     put("type", "boolean")
                     put("description", "Inclure les applications système (défaut: false).")
+                }
+                putJsonObject("drawer_only") {
+                    put("type", "boolean")
+                    put("description", "Limiter aux applications ajoutées dans le tiroir (défaut: false).")
                 }
             }
         }))
@@ -277,8 +281,18 @@ class McpServer(private val context: Context) {
             val resultContent = when (name) {
                 "list_apps" -> {
                     val includeSystem = args["include_system"]?.jsonPrimitive?.booleanOrNull ?: false
-                    val apps = ShizukuBridge.listApps(includeSystem)
-                    textResult(jsonFormat.encodeToString(apps))
+                    val drawerOnly = args["drawer_only"]?.jsonPrimitive?.booleanOrNull ?: false
+                    val pinned = AppConfig.getPinnedApps(context)
+                    val apps = ShizukuBridge.listApps(includeSystem || drawerOnly)
+                        .filter { !drawerOnly || pinned.contains(it.packageName) }
+                        .map {
+                            buildJsonObject {
+                                put("packageName", it.packageName)
+                                put("label", it.label)
+                                put("inDrawer", pinned.contains(it.packageName))
+                            }
+                        }
+                    textResult(JsonArray(apps).toString())
                 }
 
                 "launch_app" -> {

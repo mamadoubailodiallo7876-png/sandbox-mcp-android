@@ -11,6 +11,7 @@ object AppConfig {
     private const val KEY_WIDTH = "display_width"
     private const val KEY_HEIGHT = "display_height"
     private const val KEY_DPI = "display_dpi"
+    private const val KEY_PINNED_APPS = "pinned_apps"
 
     const val DEFAULT_HOST = "127.0.0.1"
     const val DEFAULT_PORT = 8080
@@ -48,4 +49,23 @@ object AppConfig {
 
     fun getClaudeCodeCommand(context: Context): String =
         "claude mcp add --transport http sandbox-mcp ${getMcpUrl(context)} --header \"Authorization: Bearer ${getToken(context)}\""
+
+    fun getPinnedApps(context: Context): Set<String> =
+        prefs(context).getStringSet(KEY_PINNED_APPS, emptySet())?.toSet() ?: emptySet()
+
+    fun setPinnedApps(context: Context, packages: Set<String>) {
+        prefs(context).edit().putStringSet(KEY_PINNED_APPS, packages.toSet()).apply()
+    }
+
+    fun addPinnedApp(context: Context, packageName: String) {
+        val current = getPinnedApps(context).toMutableSet()
+        current.add(packageName)
+        setPinnedApps(context, current)
+    }
+
+    fun removePinnedApp(context: Context, packageName: String) {
+        val current = getPinnedApps(context).toMutableSet()
+        current.remove(packageName)
+        setPinnedApps(context, current)
+    }
 }
