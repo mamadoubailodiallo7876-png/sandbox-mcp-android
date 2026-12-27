@@ -122,8 +122,16 @@ class ShellService() : IShellService.Stub() {
             virtualDisplay = null
         }
     }
+    private fun wakeDisplayIfNeeded(displayId: Int) {
+            val d = virtualDisplay?.display ?: return
+        if (d.displayId == displayId && d.state != android.view.Display.STATE_ON) {
+                try { ProcessBuilder("input", "-d", "$displayId", "keyevent", "224").start().waitFor(2, TimeUnit.SECONDS); Thread.sleep(150) } catch (_: Throwable) {}
+        }
+    }
 
+    
     override fun dumpUiTreeForDisplay(displayId: Int): String {
+            wakeDisplayIfNeeded(displayId)
         val result = JSONObject()
         result.put("displayId", displayId)
         val thread = HandlerThread("SandboxUiAuto").apply { start() }
@@ -181,7 +189,7 @@ class ShellService() : IShellService.Stub() {
                 }
                 if (counter[0] >= MAX_UI_NODES) break
             }
-            if (elements.length() == 0) elements.put(JSONObject().put("text", "diag flags=" + virtualDisplay?.display?.flags + " state=" + virtualDisplay?.display?.state + " win=" + windowList.size))
+            // if (elements.length() == 0) elements.put(JSONObject().put("text", "diag flags=" + virtualDisplay?.display?.flags + " state=" + virtualDisplay?.display?.state + " win=" + windowList.size))
 
             result.put("ok", true)
             result.put("windowCount", windowList.size)
@@ -252,6 +260,7 @@ class ShellService() : IShellService.Stub() {
     }
 
     override fun exec(command: String): String {
+            virtualDisplay?.display?.let { wakeDisplayIfNeeded(it.displayId) }
         val json = JSONObject()
         try {
             val process = ProcessBuilder("sh", "-c", command)
