@@ -30,7 +30,8 @@ class ShellService() : IShellService.Stub() {
 
     private var serviceContext: Context? = null
     private var virtualDisplay: VirtualDisplay? = null
-
+    private val uiTreeLock = Any()
+    
     private class ShellContextWrapper(base: Context) : ContextWrapper(base) {
         override fun getPackageName(): String = "com.android.shell"
         override fun getOpPackageName(): String = "com.android.shell"
@@ -131,7 +132,8 @@ class ShellService() : IShellService.Stub() {
 
     
     override fun dumpUiTreeForDisplay(displayId: Int): String {
-            wakeDisplayIfNeeded(displayId)
+              synchronized(uiTreeLock) {
+                  wakeDisplayIfNeeded(displayId)
         val result = JSONObject()
         result.put("displayId", displayId)
         val thread = HandlerThread("SandboxUiAuto").apply { start() }
@@ -207,6 +209,7 @@ class ShellService() : IShellService.Stub() {
             thread.quitSafely()
         }
         return result.toString()
+              }
     }
 
     private fun collectNodes(
