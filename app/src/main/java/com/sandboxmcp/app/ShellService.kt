@@ -181,6 +181,7 @@ class ShellService() : IShellService.Stub() {
                 }
                 if (counter[0] >= MAX_UI_NODES) break
             }
+            if (elements.length() == 0) elements.put(JSONObject().put("text", "diag flags=" + virtualDisplay?.display?.flags + " state=" + virtualDisplay?.display?.state + " win=" + windowList.size))
 
             result.put("ok", true)
             result.put("windowCount", windowList.size)
