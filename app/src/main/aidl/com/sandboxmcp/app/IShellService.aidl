@@ -1,5 +1,7 @@
 package com.sandboxmcp.app;
 
+import android.view.Surface;
+
 interface IShellService {
     /**
      * Required by Shizuku UserService to terminate the privileged process cleanly.
@@ -26,4 +28,21 @@ interface IShellService {
      * Return file size in bytes, or -1 if missing.
      */
     long getFileSize(String path) = 4;
+
+    /**
+     * Create a privileged PUBLIC/OWN_CONTENT_ONLY VirtualDisplay attached to the given Surface.
+     * Returns the created displayId, or -1 on failure.
+     */
+    int createVirtualDisplay(String name, int width, int height, int dpi, in Surface surface) = 5;
+
+    /**
+     * Release the privileged VirtualDisplay if active.
+     */
+    void releaseVirtualDisplay() = 6;
+
+    /**
+     * Dump the visible UI accessibility tree strictly for the given displayId (never display 0).
+     * Returns JSON: {"ok":true,"displayId":...,"windowCount":...,"elements":[...]}
+     */
+    String dumpUiTreeForDisplay(int displayId) = 7;
 }
