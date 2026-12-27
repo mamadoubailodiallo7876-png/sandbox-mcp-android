@@ -6,6 +6,7 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import android.util.Base64
+import android.view.Surface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +31,13 @@ data class AppInfo(
     val label: String
 )
 
+data class ScreenshotResult(
+    val base64: String,
+    val mimeType: String,
+    val width: Int,
+    val height: Int
+)
+
 data class ShizukuStatus(
     val binderAlive: Boolean = false,
     val permissionGranted: Boolean = false,
@@ -43,7 +51,6 @@ data class ShizukuStatus(
  */
 object ShizukuBridge {
     private const val REQUEST_CODE_SHIZUKU = 1001
-    private const val UI_DUMP_PATH = "/data/local/tmp/sandbox_ui.xml"
     private const val SCREENSHOT_PATH = "/data/local/tmp/sandbox_screen.png"
     private const val CHUNK_SIZE = 192 * 1024 // 192 KB raw bytes -> safe under Binder 1 MB limit
     private const val PROFILE_NAME = "SandboxMCP"
@@ -84,6 +91,7 @@ object ShizukuBridge {
             shellService = IShellService.Stub.asInterface(service)
             refreshStatus()
             AppLogs.log("ShellService Shizuku connecté")
+            SandboxDisplayManager.upgradeToPrivilegedIfNeeded()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -106,6 +114,32 @@ object ShizukuBridge {
         Shizuku.addBinderDeadListener(binderDeadListener)
         Shizuku.addRequestPermissionResultListener(permissionResultListener)
         refreshStatus()
+    }
+
+    fun isShellBound(): Boolean = shellService != null
+
+    fun createPrivilegedVirtualDisplay(
+        name: String,
+        width: Int,
+        height: Int,
+        dpi: Int,
+        surface: Surface
+    ): Int {
+        val svc = shellService ?: return -1
+        return try {
+            svc.createVirtualDisplay(name, width, height, dpi, surface)
+        } catch (t: Throwable) {
+            AppLogs.log("Erreur createPrivilegedVirtualDisplay: ${t.message}")
+            -1
+        }
+    }
+
+    fun releasePrivilegedVirtualDisplay() {
+        try {
+            shellService?.releaseVirtualDisplay()
+        } catch (_: Throwable) {
+            // Ignore release errors
+        }
     }
 
     fun hasPermission(): Boolean {
@@ -148,7 +182,7 @@ object ShizukuBridge {
             )
                 .daemon(false)
                 .processNameSuffix("sandbox_shell")
-                .version(1)
+                .version(2)
             Shizuku.bindUserService(args, serviceConnection)
         } catch (t: Throwable) {
             AppLogs.log("Erreur bindUserService: ${t.message}")
@@ -328,6 +362,9 @@ object ShizukuBridge {
     }
 
     suspend fun launchApp(packageName: String, displayId: Int): CommandResult {
+        SandboxDisplayManager.upgradeToPrivilegedIfNeeded()
+        val effectiveDisplayId = SandboxDisplayManager.displayId.value.takeIf { it > 0 } ?: displayId
+
         val ctx = appContext
         val isolated = ctx != null && AppConfig.isIsolationEnabled(ctx)
 
@@ -360,7 +397,7 @@ object ShizukuBridge {
             return CommandResult(-1, "", "Activité principale introuvable pour $packageName")
         }
 
-        val cmd = "am start --user $targetUserId --display $displayId -n ${shellQuote(targetComponent)}"
+        val cmd = "am start --user $targetUserId --display $effectiveDisplayId -f 0x10000000 -n ${shellQuote(targetComponent)}"
         return exec(cmd)
     }
 
@@ -409,29 +446,35 @@ object ShizukuBridge {
         return exec("input -d $displayId keyevent ${shellQuote(keyCode)}")
     }
 
-    suspend fun dumpUiTree(displayId: Int): String {
-        val dumpRes = exec("uiautomator dump --compressed $UI_DUMP_PATH")
-        if (dumpRes.exitCode != 0) {
-            // Fallback without --compressed
-            val fallback = exec("uiautomator dump $UI_DUMP_PATH")
-            if (fallback.exitCode != 0) {
-                return ""
-            }
-        }
-        return withContext(Dispatchers.IO) {
-            shellService?.readTextFile(UI_DUMP_PATH, 512 * 1024).orEmpty()
+    /**
+     * Dumps the UI accessibility tree strictly for the given virtual displayId (never display 0).
+     */
+    suspend fun dumpUiTree(displayId: Int): String = withContext(Dispatchers.IO) {
+        val svc = shellService ?: return@withContext JSONObject().apply {
+            put("ok", false)
+            put("error", "Shizuku ShellService non connecté")
+        }.toString()
+        try {
+            svc.dumpUiTreeForDisplay(displayId)
+        } catch (t: Throwable) {
+            JSONObject().apply {
+                put("ok", false)
+                put("error", t.message ?: t.javaClass.simpleName)
+            }.toString()
         }
     }
 
-    suspend fun captureScreenshotBase64(displayId: Int): String? {
-        // First try ImageReader on our VirtualDisplay (fastest, zero shell overhead)
-        SandboxDisplayManager.capturePngBase64()?.let { return it }
+    suspend fun captureScreenshot(displayId: Int): ScreenshotResult? {
+        // First try ImageReader on our VirtualDisplay (fresh frame, JPEG compressed)
+        SandboxDisplayManager.captureFreshJpegBase64()?.let { (b64, w, h) ->
+            return ScreenshotResult(b64, "image/jpeg", w, h)
+        }
 
         // Fallback to privileged screencap via Shizuku
         val cap = exec("screencap -d $displayId -p $SCREENSHOT_PATH")
         if (cap.exitCode != 0) return null
 
-        return withContext(Dispatchers.IO) {
+        val b64 = withContext(Dispatchers.IO) {
             val svc = shellService ?: return@withContext null
             val totalSize = svc.getFileSize(SCREENSHOT_PATH)
             if (totalSize <= 0 || totalSize > 6L * 1024 * 1024) return@withContext null
@@ -446,7 +489,9 @@ object ShizukuBridge {
                 offset += decoded.size
             }
             if (out.size() == 0) null else Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-        }
+        } ?: return null
+
+        return ScreenshotResult(b64, "image/png", 0, 0)
     }
 
     private fun shellQuote(value: String): String {
