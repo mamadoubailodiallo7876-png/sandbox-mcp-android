@@ -15,6 +15,7 @@ object AppConfig {
     private const val KEY_PINNED_APPS = "pinned_apps"
     private const val KEY_SANDBOX_USER_ID = "sandbox_user_id"
     private const val KEY_ISOLATION_ENABLED = "isolation_enabled"
+    private const val KEY_RELAY_URL = "relay_base_url"
 
     const val DEFAULT_HOST = "127.0.0.1"
     const val DEFAULT_PORT = 8080
@@ -102,4 +103,18 @@ object AppConfig {
     fun setIsolationEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ISOLATION_ENABLED, enabled).apply()
     }
+
+    fun getRelayBaseUrl(context: Context): String =
+    prefs(context).getString(KEY_RELAY_URL, "")?.trim().orEmpty()
+
+fun setRelayBaseUrl(context: Context, url: String) {
+    val normalized = url.trim().trimEnd('/')
+    prefs(context).edit().putString(KEY_RELAY_URL, normalized).apply()
+}
+
+fun getPublicMcpUrl(context: Context): String {
+    val base = getRelayBaseUrl(context)
+    if (base.isBlank()) return ""
+    return "$base/mcp/${getToken(context)}"
+}
 }
