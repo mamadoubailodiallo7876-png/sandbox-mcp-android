@@ -30,6 +30,7 @@ class ShellService() : IShellService.Stub() {
 
     private var serviceContext: Context? = null
     private var virtualDisplay: VirtualDisplay? = null
+    private val sessionDisplays = mutableMapOf<Int, VirtualDisplay>()
     private val uiTreeLock = Any()
     
     private class ShellContextWrapper(base: Context) : ContextWrapper(base) {
@@ -44,6 +45,8 @@ class ShellService() : IShellService.Stub() {
 
     override fun destroy() {
         releaseVirtualDisplay()
+        sessionDisplays.values.forEach { runCatching { it.release() } }
+        sessionDisplays.clear()
         exitProcess(0)
     }
 
@@ -60,25 +63,22 @@ class ShellService() : IShellService.Stub() {
         }
     }
 
-    @Synchronized
-    override fun createVirtualDisplay(
+    private fun createDisplayWithFlags(
         name: String,
         width: Int,
         height: Int,
         dpi: Int,
         surface: Surface?
-    ): Int {
-        releaseVirtualDisplay()
-        val targetSurface = surface ?: return -1
-        val ctx = resolveContext() ?: return -1
-           val shellCtx = ShellContextWrapper(ctx)
+    ): VirtualDisplay? {
+        val ctx = resolveContext() ?: return null
+        val shellCtx = ShellContextWrapper(ctx)
         val dm = try {
             val ctor = DisplayManager::class.java.getDeclaredConstructor(Context::class.java)
             ctor.isAccessible = true
             ctor.newInstance(shellCtx)
         } catch (_: Throwable) {
             ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-        } ?: return -1
+        } ?: return null
         val flagOwnDisplayGroup = 1 shl 11
         val flagAlwaysUnlocked = 1 shl 12
         val flagPublic = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
@@ -99,18 +99,32 @@ class ShellService() : IShellService.Stub() {
 
         for (flags in flagCandidates) {
             try {
-                val vd = dm.createVirtualDisplay(name, width, height, dpi, targetSurface, flags)
+                val vd = dm.createVirtualDisplay(name, width, height, dpi, surface, flags)
                 if (vd != null && vd.display != null && vd.display.displayId > 0) {
-                    virtualDisplay = vd
                     android.util.Log.i("ShellService", "VD ok id=" + vd.display.displayId + " flags=" + flags)
-                    return vd.display.displayId
+                    return vd
                 }
                 vd?.release()
             } catch (_: Throwable) {
                 // Try next flag set
             }
         }
-        return -1
+        return null
+    }
+
+    @Synchronized
+    override fun createVirtualDisplay(
+        name: String,
+        width: Int,
+        height: Int,
+        dpi: Int,
+        surface: Surface?
+    ): Int {
+        releaseVirtualDisplay()
+        val targetSurface = surface ?: return -1
+        val vd = createDisplayWithFlags(name, width, height, dpi, targetSurface) ?: return -1
+        virtualDisplay = vd
+        return vd.display.displayId
     }
 
     @Synchronized
@@ -121,6 +135,25 @@ class ShellService() : IShellService.Stub() {
             // Ignore release errors
         } finally {
             virtualDisplay = null
+        }
+    }
+
+    @Synchronized
+    override fun createSessionDisplay(name: String, width: Int, height: Int, dpi: Int): Int {
+        val vd = createDisplayWithFlags(name, width, height, dpi, null)
+        val id = vd?.display?.displayId ?: -1
+        if (id >= 0) {
+            sessionDisplays[id] = vd!!
+        }
+        return id
+    }
+
+    @Synchronized
+    override fun releaseSessionDisplay(displayId: Int) {
+        try {
+            sessionDisplays.remove(displayId)?.release()
+        } catch (_: Throwable) {
+            // Ignore release errors
         }
     }
     private fun wakeDisplayIfNeeded(displayId: Int) {
