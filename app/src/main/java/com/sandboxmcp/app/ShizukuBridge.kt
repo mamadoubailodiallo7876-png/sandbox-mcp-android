@@ -182,7 +182,7 @@ object ShizukuBridge {
             )
                 .daemon(false)
                 .processNameSuffix("sandbox_shell")
-                .version(2)
+                .version(3)
             Shizuku.bindUserService(args, serviceConnection)
         } catch (t: Throwable) {
             AppLogs.log("Erreur bindUserService: ${t.message}")
