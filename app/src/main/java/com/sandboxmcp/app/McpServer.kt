@@ -74,7 +74,7 @@ class McpServer(private val context: Context) {
                     }
                     putJsonObject("serverInfo") {
                         put("name", "sandbox-mcp-android")
-                        put("version", "1.4.2")
+                        put("version", "1.4.3")
                     }
                 }
             }
@@ -205,7 +205,12 @@ class McpServer(private val context: Context) {
 
         add(toolDef("get_screenshot", "Capture l'écran virtuel caché (image base64 + résumé).", buildJsonObject {
             put("type", "object")
-            putJsonObject("properties") {}
+            putJsonObject("properties") {
+                putJsonObject("include_base64") {
+                    put("type", "boolean")
+                    put("description", "Inclure les données base64 dans le bloc texte pour les clients MCP qui filtrent les blocs image (défaut: false).")
+                }
+            }
         }))
 
         add(toolDef("tap", "Simule un clic sur l'écran virtuel caché aux coordonnées (x, y).", buildJsonObject {
@@ -348,10 +353,17 @@ class McpServer(private val context: Context) {
                 "get_screenshot" -> {
                     val displayId = requireReadyDisplayId()
                         ?: return toolError(id, "Écran virtuel inactif.")
+                    val includeBase64 = args["include_base64"]?.jsonPrimitive?.booleanOrNull ?: false
                     val shot = ShizukuBridge.captureScreenshot(displayId)
                         ?: return toolError(id, "Aucune capture disponible sur displayId=$displayId (lance d'abord une app ou vérifie FLAG_SECURE).")
                     val sizeKb = ((shot.base64.length * 3) / 4) / 1024
                     val dims = if (shot.width > 0 && shot.height > 0) ", ${shot.width}x${shot.height}" else ""
+                    val summary = "Capture de l'écran virtuel réussie (displayId=$displayId$dims, ${sizeKb} Ko, ${shot.mimeType})."
+                    val textPayload = if (includeBase64) {
+                        "$summary\nDATA_URI=data:${shot.mimeType};base64,${shot.base64}"
+                    } else {
+                        "$summary Si votre client MCP ne transmet pas les blocs image, appelez get_screenshot avec include_base64=true ou utilisez get_ui_tree."
+                    }
                     buildJsonArray {
                         add(buildJsonObject {
                             put("type", "image")
@@ -360,11 +372,7 @@ class McpServer(private val context: Context) {
                         })
                         add(buildJsonObject {
                             put("type", "text")
-                            put(
-                                "text",
-                                "Capture de l'écran virtuel réussie (displayId=$displayId$dims, ${sizeKb} Ko, ${shot.mimeType}). " +
-                                    "Si votre client MCP ne transmet pas les blocs image, utilisez get_ui_tree pour lire l'écran virtuel."
-                            )
+                            put("text", textPayload)
                         })
                     }
                 }
