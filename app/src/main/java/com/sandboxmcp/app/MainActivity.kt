@@ -52,6 +52,7 @@ class MainActivity : AppCompatActivity() {
     private var lastRenderedVersion: Long = -1L
     private var isAppPickerOpen: Boolean = false
     private var isLaunchingApp: Boolean = false
+    private var isUpdatingApp: Boolean = false
     private var activePackageName: String? = null
 
     private val requestNotifPermission =
@@ -161,6 +162,41 @@ class MainActivity : AppCompatActivity() {
             SandboxService.reconnectRelay(this)
             AppLogs.log("Token MCP régénéré")
             Toast.makeText(this, "Nouveau token généré", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnAutoUpdate.setOnClickListener {
+            startAutoUpdate()
+        }
+    }
+
+    private fun startAutoUpdate() {
+        if (isUpdatingApp) return
+        isUpdatingApp = true
+        binding.btnAutoUpdate.isEnabled = false
+        binding.btnAutoUpdate.text = "Téléchargement..."
+
+        lifecycleScope.launch {
+            try {
+                val result = AppUpdater.downloadAndInstall(this@MainActivity) { status ->
+                    withContext(Dispatchers.Main) {
+                        binding.btnAutoUpdate.text = status
+                    }
+                }
+                result.onSuccess { msg ->
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    AppLogs.log("Erreur mise à jour : ${err.message}")
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Échec MAJ : ${err.message ?: "Erreur réseau"}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } finally {
+                isUpdatingApp = false
+                binding.btnAutoUpdate.isEnabled = true
+                binding.btnAutoUpdate.text = "Mettre à jour"
+            }
         }
     }
 
