@@ -16,12 +16,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Foreground service keeping both the hidden VirtualDisplay and the local MCP server
- * alive while the user switches to Termux / Claude Code.
+ * Foreground service keeping the hidden VirtualDisplay, local MCP server,
+ * and optional online MCP WebSocket relay alive ONLY while started by the user.
  */
 class SandboxService : Service() {
 
     private var mcpServer: McpServer? = null
+    private var relayClient: RelayClient? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -30,6 +31,17 @@ class SandboxService : Service() {
             stopEverything()
             stopSelf()
             return START_NOT_STICKY
+        }
+
+        if (intent?.action == ACTION_RECONNECT_RELAY) {
+            if (_isRunning.value) {
+                relayClient?.stop()
+                val server = mcpServer
+                if (server != null) {
+                    relayClient = RelayClient(applicationContext, server).also { it.start() }
+                }
+            }
+            return START_STICKY
         }
 
         createNotificationChannel()
@@ -51,8 +63,13 @@ class SandboxService : Service() {
 
         SandboxDisplayManager.start(applicationContext)
 
-        if (mcpServer == null) {
-            mcpServer = McpServer(applicationContext).also { it.start() }
+        val server = mcpServer ?: McpServer(applicationContext).also {
+            it.start()
+            mcpServer = it
+        }
+
+        if (relayClient == null) {
+            relayClient = RelayClient(applicationContext, server).also { it.start() }
         }
 
         _isRunning.value = true
@@ -65,6 +82,8 @@ class SandboxService : Service() {
     }
 
     private fun stopEverything() {
+        relayClient?.stop()
+        relayClient = null
         mcpServer?.stop()
         mcpServer = null
         SandboxDisplayManager.stop()
@@ -78,7 +97,7 @@ class SandboxService : Service() {
             "SandboxMCP Service",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Maintient l'écran virtuel caché et le serveur MCP local actifs"
+            description = "Maintient l'écran virtuel caché et le serveur MCP actifs"
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
@@ -99,11 +118,16 @@ class SandboxService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val url = AppConfig.getMcpUrl(this)
+        val publicUrl = AppConfig.getPublicMcpUrl(this)
+        val text = if (publicUrl.isNotBlank()) {
+            "MCP en ligne actif"
+        } else {
+            "MCP local sur ${AppConfig.getMcpUrl(this)}"
+        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_manage)
             .setContentTitle("SandboxMCP actif")
-            .setContentText("MCP local sur $url")
+            .setContentText(text)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Arrêter", stopIntent)
@@ -115,6 +139,7 @@ class SandboxService : Service() {
         private const val NOTIFICATION_ID = 4201
         const val ACTION_START = "com.sandboxmcp.app.ACTION_START"
         const val ACTION_STOP = "com.sandboxmcp.app.ACTION_STOP"
+        const val ACTION_RECONNECT_RELAY = "com.sandboxmcp.app.ACTION_RECONNECT_RELAY"
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -126,6 +151,14 @@ class SandboxService : Service() {
 
         fun stop(context: Context) {
             val intent = Intent(context, SandboxService::class.java).apply { action = ACTION_STOP }
+            context.startService(intent)
+        }
+
+        fun reconnectRelay(context: Context) {
+            if (!_isRunning.value) return
+            val intent = Intent(context, SandboxService::class.java).apply {
+                action = ACTION_RECONNECT_RELAY
+            }
             context.startService(intent)
         }
     }

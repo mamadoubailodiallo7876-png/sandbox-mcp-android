@@ -11,6 +11,9 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
+import io.ktor.http.ContentType
+import io.ktor.server.request.receiveText
+import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
@@ -48,6 +51,62 @@ class McpServer(private val context: Context) {
     val isRunning: Boolean
         get() = engine != null
 
+    suspend fun handleRawJsonRpc(rawBody: String): Pair<Int, String> {
+        val body = try {
+            jsonFormat.parseToJsonElement(rawBody).jsonObject
+        } catch (t: Throwable) {
+            val err = rpcError(null, -32700, "JSON invalide: ${t.message}")
+            return HttpStatusCode.BadRequest.value to jsonFormat.encodeToString(err)
+        }
+
+        val id = body["id"]
+        val method = body["method"]?.jsonPrimitive?.contentOrNull
+        val params = body["params"]?.jsonObject
+
+        val response: JsonObject? = when (method) {
+            "initialize" -> buildJsonObject {
+                put("jsonrpc", "2.0")
+                if (id != null) put("id", id)
+                putJsonObject("result") {
+                    put("protocolVersion", "2025-03-26")
+                    putJsonObject("capabilities") {
+                        putJsonObject("tools") {}
+                    }
+                    putJsonObject("serverInfo") {
+                        put("name", "sandbox-mcp-android")
+                        put("version", "1.4.0")
+                    }
+                }
+            }
+
+            "notifications/initialized" -> null
+
+            "ping" -> buildJsonObject {
+                put("jsonrpc", "2.0")
+                if (id != null) put("id", id)
+                putJsonObject("result") {}
+            }
+
+            "tools/list" -> buildJsonObject {
+                put("jsonrpc", "2.0")
+                if (id != null) put("id", id)
+                putJsonObject("result") {
+                    put("tools", buildToolsList())
+                }
+            }
+
+            "tools/call" -> handleToolCall(id, params)
+
+            else -> rpcError(id, -32601, "Méthode non supportée: $method")
+        }
+
+        return if (response == null) {
+            HttpStatusCode.Accepted.value to ""
+        } else {
+            HttpStatusCode.OK.value to jsonFormat.encodeToString(response)
+        }
+    }
+
     fun start() {
         if (engine != null) return
 
@@ -82,7 +141,15 @@ class McpServer(private val context: Context) {
                         return@post
                     }
 
-                    val body = try {
+    val rawBody = call.receiveText()
+val (status, responseBody) = handleRawJsonRpc(rawBody)
+call.respondText(
+    text = responseBody,
+    contentType = ContentType.Application.Json,
+    status = HttpStatusCode.fromValue(status)
+)
+return@post
+                val body = try {
                         call.receive<JsonObject>()
                     } catch (t: Throwable) {
                         call.respond(

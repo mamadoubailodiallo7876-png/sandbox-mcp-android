@@ -12,8 +12,8 @@ android {
         applicationId = "com.sandboxmcp.app"
         minSdk = 30
         targetSdk = 34
-        versionCode = 11
-        versionName = "1.3.4"
+        versionCode = 12
+        versionName = "1.4.0"
     }
 
     buildTypes {
@@ -70,4 +70,5 @@ dependencies {
     implementation("io.ktor:ktor-server-cio:2.3.12")
     implementation("io.ktor:ktor-server-content-negotiation:2.3.12")
     implementation("io.ktor:ktor-serialization-kotlinx-json:2.3.12")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
