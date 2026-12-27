@@ -115,6 +115,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupSettingsActions() {
+        binding.etRelayUrl.setText(AppConfig.getRelayBaseUrl(this))
+
+        binding.btnSaveRelay.setOnClickListener {
+            AppConfig.setRelayBaseUrl(this, binding.etRelayUrl.text?.toString().orEmpty())
+            updateCommandText()
+            SandboxService.reconnectRelay(this)
+            Toast.makeText(this, "URL relais enregistrée", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnCopyPublicUrl.setOnClickListener {
+            val publicUrl = AppConfig.getPublicMcpUrl(this)
+            if (publicUrl.isBlank()) {
+                Toast.makeText(this, "Configure d'abord l'URL du relais", Toast.LENGTH_SHORT).show()
+            } else {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Online MCP URL", publicUrl))
+                Toast.makeText(this, "URL MCP en ligne copiée !", Toast.LENGTH_SHORT).show()
+            }
+        }
+
         binding.btnShizuku.setOnClickListener {
             ShizukuBridge.requestPermission()
         }
@@ -138,6 +158,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnRegenToken.setOnClickListener {
             AppConfig.regenerateToken(this)
             updateCommandText()
+            SandboxService.reconnectRelay(this)
             AppLogs.log("Token MCP régénéré")
             Toast.makeText(this, "Nouveau token généré", Toast.LENGTH_SHORT).show()
         }
@@ -541,6 +562,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateCommandText() {
         binding.tvClaudeCommand.text = AppConfig.getClaudeCodeCommand(this)
+        binding.tvPublicMcpUrl.text = AppConfig.getPublicMcpUrl(this).ifBlank {
+            "Colle l'URL du relais ci-dessus pour obtenir ton URL MCP en ligne."
+        }
     }
 
     private fun updateNotificationStatus() {
@@ -554,6 +578,10 @@ class MainActivity : AppCompatActivity() {
 
 
     private fun observeState() {
+        lifecycleScope.launch {
+            RelayClient.state.collect { binding.tvRelayStatus.text = it }
+        }
+
         lifecycleScope.launch {
             combine(
                 ShizukuBridge.status,
