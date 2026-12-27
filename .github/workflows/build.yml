@@ -31,6 +31,21 @@ jobs:
           fi
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
+          mkdir -p "$HOME/.android"
+          python3 -c 'import base64,os;open(os.path.expanduser("~/.android/debug.keystore"),"wb").write(base64.b64decode("""
+          /u3+7QAAAAIAAAABAAAAAQAPYW5kcm9pZGRlYnVna2V5AAABorjaX2YAAAB9MHsw
+          DAYKKwYBBAEqAhEBAQRr7pdgg00YOcz8FO4M9TLO8BOsJ/3nE0mxl4SiwvGlqXSI
+          1ghBgBFQyaqYGJT/AUkMhUdzj4TDjqJLPkOBp7NeXwdPMJf8JI2iLOOAgmWi3TXE
+          SspSIVMt03Scg55nZCZbkCdh+9swjkOrMSUAAAABAAVYLjUwOQAAAYowggGGMIIB
+          LaADAgECAggnl7d83AYokzAKBggqhkjOPQQDAjA3MQswCQYDVQQGEwJVUzEQMA4G
+          A1UEChMHQW5kcm9pZDEWMBQGA1UEAxMNQW5kcm9pZCBEZWJ1ZzAgFw0yNjEyMjcx
+          ODU0MDhaGA8yMDU0MDUxNDE4NTQwOFowNzELMAkGA1UEBhMCVVMxEDAOBgNVBAoT
+          B0FuZHJvaWQxFjAUBgNVBAMTDUFuZHJvaWQgRGVidWcwWTATBgcqhkjOPQIBBggq
+          hkjOPQMBBwNCAAT+K9OvIoR6sHVdn3xfjsOjU4X5Tdp78PahxFEsO/mpuRRWRaIr
+          lGug86Hyja1CKyCd0lZ5UEm5DsfmT8PNxbCHoyEwHzAdBgNVHQ4EFgQUGBLLcF39
+          JJgV/XwwguD1rOzAak0wCgYIKoZIzj0EAwIDRwAwRAIgYXsJmq1JqywoVs9WPp6O
+          HY3n6+IOUshv4fCkJcHqKNcCIAvn5XqfOQwGbBlK0c8LU5aps3R4//26AAhjftFC
+          xzT0TW7FmbyBk3fKk9tXEQWnOprvc2E="""))'
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
