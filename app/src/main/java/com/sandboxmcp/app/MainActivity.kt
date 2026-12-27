@@ -73,7 +73,6 @@ class MainActivity : AppCompatActivity() {
         setupBackNavigation()
 
         updateCommandText()
-        updateProfileStatus()
         observeState()
         startPreviewLoop()
         showScreen(Screen.HOME)
@@ -86,7 +85,6 @@ class MainActivity : AppCompatActivity() {
             ShizukuBridge.bindShellService()
         }
         updateNotificationStatus()
-        updateProfileStatus()
         reloadAppDrawer()
         applyImmersiveMode(currentScreen == Screen.DISPLAY)
         SandboxDisplayManager.isPreviewActive = (currentScreen == Screen.DISPLAY && !isLaunchingApp)
@@ -101,7 +99,6 @@ class MainActivity : AppCompatActivity() {
         binding.btnAddApps.setOnClickListener { showAppPickerDialog() }
         binding.btnQuickToggle.setOnClickListener { toggleService() }
         binding.btnOpenSettings.setOnClickListener {
-            updateProfileStatus()
             showScreen(Screen.SETTINGS)
         }
         binding.btnCloseSettings.setOnClickListener { showScreen(Screen.HOME) }
@@ -122,46 +119,6 @@ class MainActivity : AppCompatActivity() {
             ShizukuBridge.requestPermission()
         }
 
-        binding.btnInitProfile.setOnClickListener {
-            if (!ShizukuBridge.status.value.serviceBound) {
-                Toast.makeText(this, "Connecte d'abord Shizuku.", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            lifecycleScope.launch {
-                binding.tvProfileStatus.text = "Création / vérification du profil isolé..."
-                val (uid, err) = ShizukuBridge.ensureIsolatedProfile()
-                updateProfileStatus()
-                if (uid > 0) {
-                    Toast.makeText(this@MainActivity, "Profil isolé prêt (userId=$uid)", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this@MainActivity, "Erreur : $err", Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-
-        binding.btnResetProfile.setOnClickListener {
-            if (!ShizukuBridge.status.value.serviceBound) {
-                Toast.makeText(this, "Connecte d'abord Shizuku.", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            MaterialAlertDialogBuilder(this)
-                .setTitle("Réinitialiser le profil isolé ?")
-                .setMessage("Toutes les données et comptes des applications clonées dans SandboxMCP seront supprimés (tes vraies applications ne sont pas touchées).")
-                .setPositiveButton("Supprimer") { _, _ ->
-                    lifecycleScope.launch {
-                        val res = ShizukuBridge.deleteIsolatedProfile()
-                        updateProfileStatus()
-                        if (res.exitCode == 0) {
-                            Toast.makeText(this@MainActivity, "Profil isolé réinitialisé.", Toast.LENGTH_SHORT).show()
-                        } else {
-                            val err = res.stderr.ifBlank { res.stdout }.trim()
-                            Toast.makeText(this@MainActivity, "Échec : $err", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                }
-                .setNegativeButton("Annuler", null)
-                .show()
-        }
 
         binding.btnToggleService.setOnClickListener {
             toggleService()
@@ -420,7 +377,6 @@ class MainActivity : AppCompatActivity() {
                     if (newlyAdded.isNotEmpty() && ShizukuBridge.status.value.serviceBound && AppConfig.isIsolationEnabled(this@MainActivity)) {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val (uid, err) = ShizukuBridge.ensureIsolatedProfile()
-                            withContext(Dispatchers.Main) { updateProfileStatus() }
                             if (uid <= 0) {
                                 withContext(Dispatchers.Main) {
                                     Toast.makeText(
@@ -524,7 +480,6 @@ class MainActivity : AppCompatActivity() {
 
                 AppLogs.log("Lancement isolé : ${app.label} → displayId=$displayId")
                 val res = ShizukuBridge.launchApp(app.packageName, displayId)
-                updateProfileStatus()
                 if (res.exitCode == 0) {
                     activePackageName = app.packageName
                     // Let Android draw the new app window before capturing the first frame
@@ -597,14 +552,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateProfileStatus() {
-        val uid = AppConfig.getSandboxUserId(this)
-        binding.tvProfileStatus.text = if (uid > 0) {
-            "Actif • userId=$uid (données & comptes séparés du système principal)"
-        } else {
-            "Non créé (sera créé automatiquement lors de l'import ou du lancement d'une app)"
-        }
-    }
 
     private fun observeState() {
         lifecycleScope.launch {
