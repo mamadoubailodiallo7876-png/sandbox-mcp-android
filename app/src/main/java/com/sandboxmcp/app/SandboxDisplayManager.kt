@@ -169,6 +169,16 @@ object SandboxDisplayManager {
         captureRequested = true
     }
 
+    fun clearLatestFrame() {
+        val prev = latestBitmapRef.getAndSet(null)
+        if (prev != null && !prev.isRecycled) {
+            prev.recycle()
+        }
+        lastCopyTimeMs = 0L
+        captureRequested = true
+        frameVersion.incrementAndGet()
+    }
+
     fun getLatestBitmapCopy(): Bitmap? {
         val bmp = latestBitmapRef.get() ?: return null
         if (bmp.isRecycled) return null
