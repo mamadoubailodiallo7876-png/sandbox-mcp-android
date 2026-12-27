@@ -505,7 +505,7 @@ class McpServer(private val context: Context) {
                             break
                         }
                         if (elapsedMs >= timeoutMs) break
-                        delay(350)
+                        delay(1000)
                     }
                     if (matchedEl != null) {
                         textResult(buildJsonObject {
