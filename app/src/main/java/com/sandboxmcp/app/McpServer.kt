@@ -41,6 +41,11 @@ import org.json.JSONObject
  */
 class McpServer(private val context: Context) {
 
+    private data class SessionInfo(val id: String, val label: String, val displayId: Int, val createdAtMs: Long, @Volatile var lastUsedMs: Long)
+    private val sessions = java.util.concurrent.ConcurrentHashMap<String, SessionInfo>()
+    private val maxSessions = 4
+    private val sessionIdleTimeoutMs = 10 * 60 * 1000L
+
     private var engine: ApplicationEngine? = null
     private val jsonFormat = Json {
         ignoreUnknownKeys = true
@@ -162,6 +167,32 @@ class McpServer(private val context: Context) {
     }
 
     private fun buildToolsList(): JsonArray = buildJsonArray {
+        add(toolDef("create_session", "Crée un écran virtuel isolé dédié à une session IA (max 4, expiration 10 min d'inactivité).", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("label") {
+                    put("type", "string")
+                    put("description", "Nom ou étiquette optionnel de la session.")
+                }
+            }
+        }))
+
+        add(toolDef("close_session", "Ferme et libère l'écran virtuel d'une session IA.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("session_id") {
+                    put("type", "string")
+                    put("description", "ID de la session à fermer.")
+                }
+            }
+            putJsonArray("required") { add(JsonPrimitive("session_id")) }
+        }))
+
+        add(toolDef("list_sessions", "Liste les sessions multi-écrans actives (après nettoyage des sessions expirées).", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {}
+        }))
+
         add(toolDef("list_apps", "Liste les applications installées (et indique celles ajoutées au tiroir d'applications).", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
@@ -179,6 +210,10 @@ class McpServer(private val context: Context) {
         add(toolDef("launch_app", "Lance une application sur l'écran virtuel caché sans toucher à l'écran principal.", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
+                putJsonObject("session_id") {
+                    put("type", "string")
+                    put("description", "ID de session optionnel (défaut: écran principal).")
+                }
                 putJsonObject("package_name") {
                     put("type", "string")
                     put("description", "Nom du package Android (ex. com.android.chrome).")
@@ -200,12 +235,21 @@ class McpServer(private val context: Context) {
 
         add(toolDef("get_ui_tree", "Retourne les éléments visibles (texte, boutons, coordonnées centerX/centerY) de l'écran virtuel.", buildJsonObject {
             put("type", "object")
-            putJsonObject("properties") {}
+            putJsonObject("properties") {
+                putJsonObject("session_id") {
+                    put("type", "string")
+                    put("description", "ID de session optionnel (défaut: écran principal).")
+                }
+            }
         }))
 
         add(toolDef("get_screenshot", "Capture l'écran virtuel caché (image base64 + résumé).", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
+                putJsonObject("session_id") {
+                    put("type", "string")
+                    put("description", "ID de session optionnel (défaut: écran principal).")
+                }
                 putJsonObject("include_base64") {
                     put("type", "boolean")
                     put("description", "Inclure les données base64 dans le bloc texte pour les clients MCP qui filtrent les blocs image (défaut: false).")
@@ -216,6 +260,10 @@ class McpServer(private val context: Context) {
         add(toolDef("tap", "Simule un clic sur l'écran virtuel caché aux coordonnées (x, y).", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
+                putJsonObject("session_id") {
+                    put("type", "string")
+                    put("description", "ID de session optionnel (défaut: écran principal).")
+                }
                 putJsonObject("x") { put("type", "integer") }
                 putJsonObject("y") { put("type", "integer") }
             }
@@ -228,6 +276,10 @@ class McpServer(private val context: Context) {
         add(toolDef("long_press", "Effectue un appui long aux coordonnées (x, y) sur l'écran virtuel.", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
+                putJsonObject("session_id") {
+                    put("type", "string")
+                    put("description", "ID de session optionnel (défaut: écran principal).")
+                }
                 putJsonObject("x") { put("type", "integer") }
                 putJsonObject("y") { put("type", "integer") }
                 putJsonObject("duration_ms") {
@@ -244,6 +296,10 @@ class McpServer(private val context: Context) {
         add(toolDef("tap_text", "Clique sur un élément visible de l'écran virtuel par texte, contentDesc ou resourceId (sans avoir à calculer les coordonnées).", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
+                putJsonObject("session_id") {
+                    put("type", "string")
+                    put("description", "ID de session optionnel (défaut: écran principal).")
+                }
                 putJsonObject("query") {
                     put("type", "string")
                     put("description", "Texte, contentDesc ou resourceId à rechercher.")
@@ -263,6 +319,10 @@ class McpServer(private val context: Context) {
         add(toolDef("wait_for", "Attend qu'un élément correspondant à query (texte, contentDesc ou resourceId) apparaisse sur l'écran virtuel.", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
+                putJsonObject("session_id") {
+                    put("type", "string")
+                    put("description", "ID de session optionnel (défaut: écran principal).")
+                }
                 putJsonObject("query") {
                     put("type", "string")
                     put("description", "Texte, contentDesc ou resourceId à attendre.")
@@ -282,6 +342,10 @@ class McpServer(private val context: Context) {
         add(toolDef("swipe", "Simule un glissement / scroll sur l'écran virtuel caché.", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
+                putJsonObject("session_id") {
+                    put("type", "string")
+                    put("description", "ID de session optionnel (défaut: écran principal).")
+                }
                 putJsonObject("x1") { put("type", "integer") }
                 putJsonObject("y1") { put("type", "integer") }
                 putJsonObject("x2") { put("type", "integer") }
@@ -302,6 +366,10 @@ class McpServer(private val context: Context) {
         add(toolDef("type_text", "Saisit du texte dans le champ actif de l'écran virtuel caché.", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
+                putJsonObject("session_id") {
+                    put("type", "string")
+                    put("description", "ID de session optionnel (défaut: écran principal).")
+                }
                 putJsonObject("text") { put("type", "string") }
             }
             putJsonArray("required") { add(JsonPrimitive("text")) }
@@ -310,6 +378,10 @@ class McpServer(private val context: Context) {
         add(toolDef("press_key", "Envoie une touche système sur l'écran virtuel (back, home, enter, del, tab, recents ou keycode numérique).", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
+                putJsonObject("session_id") {
+                    put("type", "string")
+                    put("description", "ID de session optionnel (défaut: écran principal).")
+                }
                 putJsonObject("key") { put("type", "string") }
             }
             putJsonArray("required") { add(JsonPrimitive("key")) }
@@ -353,6 +425,55 @@ class McpServer(private val context: Context) {
 
         return try {
             val resultContent = when (name) {
+                "create_session" -> {
+                    cleanupExpiredSessions()
+                    requireShizuku() ?: return toolError(id, "Shizuku non connecté.")
+                    if (sessions.size >= maxSessions) {
+                        return toolError(id, "Limite atteinte ($maxSessions sessions actives max).")
+                    }
+                    val label = args["label"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val sid = "s" + java.util.UUID.randomUUID().toString().take(8)
+                    val did = ShizukuBridge.createSessionDisplay("Sandbox-$sid")
+                    if (did < 0) {
+                        return toolError(id, "Impossible de créer l'écran virtuel de session.")
+                    }
+                    val now = System.currentTimeMillis()
+                    sessions[sid] = SessionInfo(sid, label, did, now, now)
+                    textResult(buildJsonObject {
+                        put("session_id", sid)
+                        put("label", label)
+                        put("displayId", did)
+                        put("activeSessions", sessions.size)
+                    }.toString())
+                }
+
+                "close_session" -> {
+                    val sid = args["session_id"]?.jsonPrimitive?.contentOrNull?.trim()
+                    if (sid.isNullOrEmpty()) return rpcError(id, -32602, "session_id requis")
+                    val removed = sessions.remove(sid)
+                        ?: return toolError(id, "Session '$sid' introuvable ou expirée.")
+                    ShizukuBridge.releaseSessionDisplay(removed.displayId)
+                    textResult("Session '$sid' fermée (displayId=${removed.displayId}).")
+                }
+
+                "list_sessions" -> {
+                    cleanupExpiredSessions()
+                    val now = System.currentTimeMillis()
+                    val activeList = sessions.values.map { s ->
+                        buildJsonObject {
+                            put("session_id", s.id)
+                            put("label", s.label)
+                            put("displayId", s.displayId)
+                            put("idleSeconds", (now - s.lastUsedMs) / 1000L)
+                        }
+                    }
+                    textResult(buildJsonObject {
+                        put("defaultDisplayId", SandboxDisplayManager.displayId.value)
+                        put("maxSessions", maxSessions)
+                        put("sessions", JsonArray(activeList))
+                    }.toString())
+                }
+
                 "list_apps" -> {
                     val includeSystem = args["include_system"]?.jsonPrimitive?.booleanOrNull ?: false
                     val drawerOnly = args["drawer_only"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -372,8 +493,8 @@ class McpServer(private val context: Context) {
                 "launch_app" -> {
                     val pkg = args["package_name"]?.jsonPrimitive?.contentOrNull
                         ?: return rpcError(id, -32602, "package_name requis")
-                    val displayId = requireReadyDisplayId()
-                        ?: return toolError(id, "Écran virtuel inactif. Démarre le service SandboxMCP.")
+                    val (displayId, displayErr) = resolveDisplayId(args)
+                    if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val res = ShizukuBridge.launchApp(pkg, displayId)
                     delay(450)
                     val actualDisplayId = SandboxDisplayManager.displayId.value.takeIf { it > 0 } ?: displayId
@@ -389,8 +510,8 @@ class McpServer(private val context: Context) {
                 }
 
                 "get_ui_tree" -> {
-                    val displayId = requireReadyDisplayId()
-                        ?: return toolError(id, "Écran virtuel inactif.")
+                    val (displayId, displayErr) = resolveDisplayId(args)
+                    if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val raw = ShizukuBridge.dumpUiTree(displayId)
                     val obj = try {
                         JSONObject(raw)
@@ -410,8 +531,8 @@ class McpServer(private val context: Context) {
                 }
 
                 "get_screenshot" -> {
-                    val displayId = requireReadyDisplayId()
-                        ?: return toolError(id, "Écran virtuel inactif.")
+                    val (displayId, displayErr) = resolveDisplayId(args)
+                    if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val includeBase64 = args["include_base64"]?.jsonPrimitive?.booleanOrNull ?: false
                     val shot = ShizukuBridge.captureScreenshot(displayId)
                         ?: return toolError(id, "Aucune capture disponible sur displayId=$displayId (lance d'abord une app ou vérifie FLAG_SECURE).")
@@ -440,15 +561,15 @@ class McpServer(private val context: Context) {
                     val x = args["x"]?.jsonPrimitive?.intOrNull
                     val y = args["y"]?.jsonPrimitive?.intOrNull
                     if (x == null || y == null) return rpcError(id, -32602, "x et y requis")
-                    val displayId = requireReadyDisplayId()
-                        ?: return toolError(id, "Écran virtuel inactif.")
+                    val (displayId, displayErr) = resolveDisplayId(args)
+                    if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val res = ShizukuBridge.tap(x, y, displayId)
                     formatCommandResult(res, "Tap effectué à ($x, $y) sur displayId=$displayId")
             }
 
             "long_press" -> {
-                val displayId = requireReadyDisplayId()
-                    ?: return toolError(id, "Écran virtuel inactif.")
+                val (displayId, displayErr) = resolveDisplayId(args)
+                    if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                 val x = args["x"]?.jsonPrimitive?.intOrNull
                 val y = args["y"]?.jsonPrimitive?.intOrNull
                 if (x == null || y == null) return rpcError(id, -32602, "x et y requis")
@@ -463,8 +584,8 @@ class McpServer(private val context: Context) {
                     val exact = args["exact"]?.jsonPrimitive?.booleanOrNull ?: false
                     val index = args["index"]?.jsonPrimitive?.intOrNull ?: 0
                     if (index < 0) return toolError(id, "index doit être >= 0.")
-                    val displayId = requireReadyDisplayId()
-                        ?: return toolError(id, "Écran virtuel inactif.")
+                    val (displayId, displayErr) = resolveDisplayId(args)
+                    if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val (matches, err) = findUiElements(displayId, query, exact)
                     if (err != null) return toolError(id, err)
                     if (matches.isEmpty()) {
@@ -491,8 +612,8 @@ class McpServer(private val context: Context) {
                     if (query.isNullOrEmpty()) return rpcError(id, -32602, "query requis")
                     val timeoutMs = (args["timeout_ms"]?.jsonPrimitive?.intOrNull ?: 5000).coerceIn(500, 20000)
                     val exact = args["exact"]?.jsonPrimitive?.booleanOrNull ?: false
-                    val displayId = requireReadyDisplayId()
-                        ?: return toolError(id, "Écran virtuel inactif.")
+                    val (displayId, displayErr) = resolveDisplayId(args)
+                    if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val startTime = System.currentTimeMillis()
                     var matchedEl: JSONObject? = null
                     var elapsedMs = 0L
@@ -531,8 +652,8 @@ class McpServer(private val context: Context) {
                     if (x1 == null || y1 == null || x2 == null || y2 == null) {
                         return rpcError(id, -32602, "x1, y1, x2, y2 requis")
                     }
-                    val displayId = requireReadyDisplayId()
-                        ?: return toolError(id, "Écran virtuel inactif.")
+                    val (displayId, displayErr) = resolveDisplayId(args)
+                    if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val res = ShizukuBridge.swipe(x1, y1, x2, y2, duration, displayId)
                     formatCommandResult(res, "Swipe ($x1,$y1) -> ($x2,$y2) effectué.")
                 }
@@ -540,8 +661,8 @@ class McpServer(private val context: Context) {
                 "type_text" -> {
                     val text = args["text"]?.jsonPrimitive?.contentOrNull
                         ?: return rpcError(id, -32602, "text requis")
-                    val displayId = requireReadyDisplayId()
-                        ?: return toolError(id, "Écran virtuel inactif.")
+                    val (displayId, displayErr) = resolveDisplayId(args)
+                    if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val res = ShizukuBridge.typeText(text, displayId)
                     formatCommandResult(res, "Texte saisi.")
                 }
@@ -549,8 +670,8 @@ class McpServer(private val context: Context) {
                 "press_key" -> {
                     val key = args["key"]?.jsonPrimitive?.contentOrNull
                         ?: return rpcError(id, -32602, "key requis")
-                    val displayId = requireReadyDisplayId()
-                        ?: return toolError(id, "Écran virtuel inactif.")
+                    val (displayId, displayErr) = resolveDisplayId(args)
+                    if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val res = ShizukuBridge.pressKey(key, displayId)
                     formatCommandResult(res, "Touche '$key' envoyée.")
                 }
@@ -648,6 +769,28 @@ class McpServer(private val context: Context) {
         }
         matches.sortByDescending { it.optBoolean("clickable", false) }
         return matches to null
+    }
+
+    private suspend fun cleanupExpiredSessions() {
+        val now = System.currentTimeMillis()
+        val expiredIds = sessions.entries
+            .filter { now - it.value.lastUsedMs > sessionIdleTimeoutMs }
+            .map { it.key }
+        for (sid in expiredIds) {
+            val removed = sessions.remove(sid)
+            if (removed != null) {
+                ShizukuBridge.releaseSessionDisplay(removed.displayId)
+            }
+        }
+    }
+
+    private suspend fun resolveDisplayId(args: JsonObject): Pair<Int?, String?> {
+        cleanupExpiredSessions()
+        val sid = args["session_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (sid.isEmpty()) return requireReadyDisplayId() to "Écran virtuel inactif."
+        val s = sessions[sid] ?: return null to "Session '$sid' introuvable ou expirée."
+        s.lastUsedMs = System.currentTimeMillis()
+        return s.displayId to null
     }
 
     private fun requireReadyDisplayId(): Int? {
