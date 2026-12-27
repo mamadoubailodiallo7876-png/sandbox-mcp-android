@@ -155,7 +155,7 @@ class ShellService() : IShellService.Stub() {
             try {
                 val info = ua.serviceInfo
                 if (info != null) {
-                    info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                    @Suppress("DEPRECATION") info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or AccessibilityServiceInfo.FLAG_REQUEST_ENHANCED_WEB_ACCESSIBILITY
                     ua.serviceInfo = info
                 }
             } catch (_: Throwable) {
@@ -189,7 +189,6 @@ class ShellService() : IShellService.Stub() {
                 }
                 if (counter[0] >= MAX_UI_NODES) break
             }
-            // if (elements.length() == 0) elements.put(JSONObject().put("text", "diag flags=" + virtualDisplay?.display?.flags + " state=" + virtualDisplay?.display?.state + " win=" + windowList.size))
 
             result.put("ok", true)
             result.put("windowCount", windowList.size)
@@ -216,7 +215,7 @@ class ShellService() : IShellService.Stub() {
         counter: IntArray,
         depth: Int
     ) {
-        if (depth > 35 || counter[0] >= MAX_UI_NODES) return
+        if (depth > 65 || counter[0] >= MAX_UI_NODES) return
 
         val rect = Rect()
         node.getBoundsInScreen(rect)
