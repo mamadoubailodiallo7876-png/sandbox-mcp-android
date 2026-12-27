@@ -225,6 +225,44 @@ class McpServer(private val context: Context) {
             }
         }))
 
+        add(toolDef("tap_text", "Clique sur un élément visible de l'écran virtuel par texte, contentDesc ou resourceId (sans avoir à calculer les coordonnées).", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("query") {
+                    put("type", "string")
+                    put("description", "Texte, contentDesc ou resourceId à rechercher.")
+                }
+                putJsonObject("exact") {
+                    put("type", "boolean")
+                    put("description", "Correspondance exacte (insensible à la casse) si true (défaut: false).")
+                }
+                putJsonObject("index") {
+                    put("type", "integer")
+                    put("description", "Index de l'élément à cliquer si plusieurs résultats (défaut: 0).")
+                }
+            }
+            putJsonArray("required") { add(JsonPrimitive("query")) }
+        }))
+
+        add(toolDef("wait_for", "Attend qu'un élément correspondant à query (texte, contentDesc ou resourceId) apparaisse sur l'écran virtuel.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("query") {
+                    put("type", "string")
+                    put("description", "Texte, contentDesc ou resourceId à attendre.")
+                }
+                putJsonObject("timeout_ms") {
+                    put("type", "integer")
+                    put("description", "Délai maximal d'attente en millisecondes (défaut: 5000, max: 20000).")
+                }
+                putJsonObject("exact") {
+                    put("type", "boolean")
+                    put("description", "Correspondance exacte (insensible à la casse) si true (défaut: false).")
+                }
+            }
+            putJsonArray("required") { add(JsonPrimitive("query")) }
+        }))
+
         add(toolDef("swipe", "Simule un glissement / scroll sur l'écran virtuel caché.", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
@@ -392,6 +430,71 @@ class McpServer(private val context: Context) {
                     formatCommandResult(res, "Tap effectué à ($x, $y) sur displayId=$displayId")
                 }
 
+                "tap_text" -> {
+                    val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim()
+                    if (query.isNullOrEmpty()) return rpcError(id, -32602, "query requis")
+                    val exact = args["exact"]?.jsonPrimitive?.booleanOrNull ?: false
+                    val index = args["index"]?.jsonPrimitive?.intOrNull ?: 0
+                    if (index < 0) return toolError(id, "index doit être >= 0.")
+                    val displayId = requireReadyDisplayId()
+                        ?: return toolError(id, "Écran virtuel inactif.")
+                    val (matches, err) = findUiElements(displayId, query, exact)
+                    if (err != null) return toolError(id, err)
+                    if (matches.isEmpty()) {
+                        return toolError(id, "Aucun élément trouvé pour '$query' sur displayId=$displayId.")
+                    }
+                    if (index >= matches.size) {
+                        return toolError(id, "Index $index hors limites (${matches.size} élément(s) trouvé(s) pour '$query').")
+                    }
+                    val target = matches[index]
+                    val x = target.optInt("centerX", -1)
+                    val y = target.optInt("centerY", -1)
+                    if (x < 0 || y < 0) {
+                        return toolError(id, "Coordonnées invalides pour l'élément '$query'.")
+                    }
+                    val label = target.optString("text").ifBlank {
+                        target.optString("contentDesc").ifBlank { target.optString("resourceId", query) }
+                    }
+                    val res = ShizukuBridge.tap(x, y, displayId)
+                    formatCommandResult(res, "Tap effectué sur '$label' à ($x, $y) sur displayId=$displayId")
+                }
+
+                "wait_for" -> {
+                    val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim()
+                    if (query.isNullOrEmpty()) return rpcError(id, -32602, "query requis")
+                    val timeoutMs = (args["timeout_ms"]?.jsonPrimitive?.intOrNull ?: 5000).coerceIn(500, 20000)
+                    val exact = args["exact"]?.jsonPrimitive?.booleanOrNull ?: false
+                    val displayId = requireReadyDisplayId()
+                        ?: return toolError(id, "Écran virtuel inactif.")
+                    val startTime = System.currentTimeMillis()
+                    var matchedEl: JSONObject? = null
+                    var elapsedMs = 0L
+                    while (true) {
+                        val (matches, err) = findUiElements(displayId, query, exact)
+                        elapsedMs = System.currentTimeMillis() - startTime
+                        if (err != null) return toolError(id, err)
+                        if (matches.isNotEmpty()) {
+                            matchedEl = matches.first()
+                            break
+                        }
+                        if (elapsedMs >= timeoutMs) break
+                        delay(350)
+                    }
+                    if (matchedEl != null) {
+                        textResult(buildJsonObject {
+                            put("found", true)
+                            put("elapsedMs", elapsedMs)
+                            put("match", matchedEl.toString())
+                        }.toString())
+                    } else {
+                        textResult(buildJsonObject {
+                            put("found", false)
+                            put("elapsedMs", elapsedMs)
+                            put("query", query)
+                        }.toString())
+                    }
+                }
+
                 "swipe" -> {
                     val x1 = args["x1"]?.jsonPrimitive?.intOrNull
                     val y1 = args["y1"]?.jsonPrimitive?.intOrNull
@@ -481,6 +584,43 @@ class McpServer(private val context: Context) {
             AppLogs.log("Erreur tool $name: ${t.message}")
             toolError(id, t.message ?: "Erreur interne")
         }
+    }
+
+    private suspend fun findUiElements(
+        displayId: Int,
+        query: String,
+        exact: Boolean
+    ): Pair<List<JSONObject>, String?> {
+        val raw = ShizukuBridge.dumpUiTree(displayId)
+        val obj = try {
+            JSONObject(raw)
+        } catch (_: Throwable) {
+            return emptyList<JSONObject>() to "Réponse UI invalide pour displayId=$displayId."
+        }
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optString("error", "Erreur inconnue")
+            return emptyList<JSONObject>() to "Impossible de lire l'arbre UI de l'écran virtuel (displayId=$displayId) : $err"
+        }
+        val elements = obj.optJSONArray("elements") ?: return emptyList<JSONObject>() to null
+        val matches = mutableListOf<JSONObject>()
+        for (i in 0 until elements.length()) {
+            val el = elements.optJSONObject(i) ?: continue
+            val text = el.optString("text", "")
+            val contentDesc = el.optString("contentDesc", "")
+            val resourceId = el.optString("resourceId", "")
+            val matched = if (exact) {
+                text.equals(query, ignoreCase = true) ||
+                    contentDesc.equals(query, ignoreCase = true) ||
+                    resourceId.equals(query, ignoreCase = true)
+            } else {
+                text.contains(query, ignoreCase = true) ||
+                    contentDesc.contains(query, ignoreCase = true) ||
+                    resourceId.contains(query, ignoreCase = true)
+            }
+            if (matched) matches.add(el)
+        }
+        matches.sortByDescending { it.optBoolean("clickable", false) }
+        return matches to null
     }
 
     private fun requireReadyDisplayId(): Int? {
