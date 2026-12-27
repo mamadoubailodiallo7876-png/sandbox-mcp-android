@@ -1,7 +1,18 @@
 package com.sandboxmcp.app
 
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.UiAutomation
+import android.content.Context
+import android.graphics.Rect
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.os.HandlerThread
+import android.os.Looper
 import android.util.Base64
+import android.view.Surface
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.annotation.Keep
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -11,13 +22,215 @@ import kotlin.system.exitProcess
 
 /**
  * Runs inside Shizuku's privileged shell process (UID 2000 / ADB shell).
- * Avoids third-party Kotlin libraries inside Binder calls to stay lightweight and crash-free.
+ * Handles privileged shell commands, background VirtualDisplay creation, and display-scoped UI dumps.
  */
 @Keep
-class ShellService : IShellService.Stub() {
+class ShellService() : IShellService.Stub() {
+
+    private var serviceContext: Context? = null
+    private var virtualDisplay: VirtualDisplay? = null
+
+    @Keep
+    constructor(context: Context) : this() {
+        serviceContext = context
+    }
 
     override fun destroy() {
+        releaseVirtualDisplay()
         exitProcess(0)
+    }
+
+    private fun resolveContext(): Context? {
+        serviceContext?.let { return it }
+        return try {
+            val atClass = Class.forName("android.app.ActivityThread")
+            val currentAt = atClass.getMethod("currentActivityThread").invoke(null)
+            (atClass.getMethod("getSystemContext").invoke(currentAt) as? Context).also {
+                if (it != null) serviceContext = it
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    @Synchronized
+    override fun createVirtualDisplay(
+        name: String,
+        width: Int,
+        height: Int,
+        dpi: Int,
+        surface: Surface?
+    ): Int {
+        releaseVirtualDisplay()
+        val targetSurface = surface ?: return -1
+        val ctx = resolveContext() ?: return -1
+        val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return -1
+
+        val flagPublic = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+        val flagOwnContent = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+        val flagSupportsTouch = 1 shl 6
+        val flagRotatesWithContent = 1 shl 7
+        val flagDestroyOnRemoval = 1 shl 8
+        val flagTrusted = 1 shl 10
+
+        val flagCandidates = intArrayOf(
+            flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted,
+            flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent,
+            flagPublic or flagOwnContent,
+            flagOwnContent
+        )
+
+        for (flags in flagCandidates) {
+            try {
+                val vd = dm.createVirtualDisplay(name, width, height, dpi, targetSurface, flags)
+                if (vd != null && vd.display != null && vd.display.displayId > 0) {
+                    virtualDisplay = vd
+                    return vd.display.displayId
+                }
+                vd?.release()
+            } catch (_: Throwable) {
+                // Try next flag set
+            }
+        }
+        return -1
+    }
+
+    @Synchronized
+    override fun releaseVirtualDisplay() {
+        try {
+            virtualDisplay?.release()
+        } catch (_: Throwable) {
+            // Ignore release errors
+        } finally {
+            virtualDisplay = null
+        }
+    }
+
+    override fun dumpUiTreeForDisplay(displayId: Int): String {
+        val result = JSONObject()
+        result.put("displayId", displayId)
+        val thread = HandlerThread("SandboxUiAuto").apply { start() }
+        var uiAutomation: UiAutomation? = null
+        try {
+            val connClass = Class.forName("android.app.UiAutomationConnection")
+            val iConnClass = Class.forName("android.app.IUiAutomationConnection")
+            val conn = connClass.getDeclaredConstructor().newInstance()
+            val ctor = UiAutomation::class.java.getDeclaredConstructor(Looper::class.java, iConnClass)
+            ctor.isAccessible = true
+            val ua = ctor.newInstance(thread.looper, conn) as UiAutomation
+            uiAutomation = ua
+
+            try {
+                UiAutomation::class.java.getMethod("connect", Int::class.javaPrimitiveType)
+                    .invoke(ua, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+            } catch (_: Throwable) {
+                UiAutomation::class.java.getMethod("connect").invoke(ua)
+            }
+
+            try {
+                val info = ua.serviceInfo
+                if (info != null) {
+                    info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                    ua.serviceInfo = info
+                }
+            } catch (_: Throwable) {
+                // Continue with default serviceInfo
+            }
+
+            var windows = ua.windowsOnAllDisplays?.get(displayId)
+            if (windows.isNullOrEmpty()) {
+                Thread.sleep(80)
+                windows = ua.windowsOnAllDisplays?.get(displayId)
+            }
+
+            val elements = JSONArray()
+            val windowList = windows.orEmpty()
+            val counter = IntArray(1)
+
+            for (win in windowList) {
+                val root = try {
+                    win.root
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                try {
+                    collectNodes(root, elements, counter, 0)
+                } finally {
+                    @Suppress("DEPRECATION")
+                    try {
+                        root.recycle()
+                    } catch (_: Throwable) {
+                    }
+                }
+                if (counter[0] >= MAX_UI_NODES) break
+            }
+
+            result.put("ok", true)
+            result.put("windowCount", windowList.size)
+            result.put("elements", elements)
+        } catch (t: Throwable) {
+            result.put("ok", false)
+            result.put("error", t.message ?: t.javaClass.simpleName)
+            result.put("elements", JSONArray())
+        } finally {
+            if (uiAutomation != null) {
+                try {
+                    UiAutomation::class.java.getMethod("disconnect").invoke(uiAutomation)
+                } catch (_: Throwable) {
+                }
+            }
+            thread.quitSafely()
+        }
+        return result.toString()
+    }
+
+    private fun collectNodes(
+        node: AccessibilityNodeInfo,
+        out: JSONArray,
+        counter: IntArray,
+        depth: Int
+    ) {
+        if (depth > 35 || counter[0] >= MAX_UI_NODES) return
+
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val text = node.text?.toString()?.trim().orEmpty()
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        val resId = node.viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty()
+        val cls = node.className?.toString()?.substringAfterLast(".")?.trim().orEmpty()
+        val clickable = node.isClickable
+        val editable = node.isEditable
+        val validBounds = rect.width() > 0 && rect.height() > 0
+
+        if (node.isVisibleToUser && validBounds && (text.isNotEmpty() || desc.isNotEmpty() || clickable || editable)) {
+            val item = JSONObject()
+            if (text.isNotEmpty()) item.put("text", text)
+            if (desc.isNotEmpty()) item.put("contentDesc", desc)
+            if (resId.isNotEmpty()) item.put("resourceId", resId)
+            if (cls.isNotEmpty()) item.put("class", cls)
+            item.put("clickable", clickable)
+            if (editable) item.put("editable", true)
+            item.put("bounds", "[${rect.left},${rect.top}][${rect.right},${rect.bottom}]")
+            item.put("centerX", (rect.left + rect.right) / 2)
+            item.put("centerY", (rect.top + rect.bottom) / 2)
+            out.put(item)
+            counter[0]++
+        }
+
+        val childCount = node.childCount
+        for (i in 0 until childCount) {
+            if (counter[0] >= MAX_UI_NODES) break
+            val child = node.getChild(i) ?: continue
+            try {
+                collectNodes(child, out, counter, depth + 1)
+            } finally {
+                @Suppress("DEPRECATION")
+                try {
+                    child.recycle()
+                } catch (_: Throwable) {
+                }
+            }
+        }
     }
 
     override fun exec(command: String): String {
@@ -109,5 +322,9 @@ class ShellService : IShellService.Stub() {
         } catch (_: Throwable) {
             ""
         }
+    }
+
+    companion object {
+        private const val MAX_UI_NODES = 400
     }
 }
