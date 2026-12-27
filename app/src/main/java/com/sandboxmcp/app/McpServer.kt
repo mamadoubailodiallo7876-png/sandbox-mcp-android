@@ -1,6 +1,7 @@
 package com.sandboxmcp.app
 
 import android.content.Context
+import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.call
@@ -9,10 +10,8 @@ import io.ktor.server.cio.CIO
 import io.ktor.server.engine.ApplicationEngine
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
-import io.ktor.server.request.receive
-import io.ktor.server.response.respond
-import io.ktor.http.ContentType
 import io.ktor.server.request.receiveText
+import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -34,10 +33,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import org.json.JSONObject
 
 /**
- * Local Streamable HTTP MCP server (JSON-RPC 2.0) bound strictly to 127.0.0.1.
- * Intended to be called by Claude Code running in Termux on the same phone.
+ * Local Streamable HTTP MCP server (JSON-RPC 2.0) bound strictly to 127.0.0.1,
+ * also invoked by RelayClient when online relay mode is active.
  */
 class McpServer(private val context: Context) {
 
@@ -74,7 +74,7 @@ class McpServer(private val context: Context) {
                     }
                     putJsonObject("serverInfo") {
                         put("name", "sandbox-mcp-android")
-                        put("version", "1.4.0")
+                        put("version", "1.4.1")
                     }
                 }
             }
@@ -141,70 +141,13 @@ class McpServer(private val context: Context) {
                         return@post
                     }
 
-    val rawBody = call.receiveText()
-val (status, responseBody) = handleRawJsonRpc(rawBody)
-call.respondText(
-    text = responseBody,
-    contentType = ContentType.Application.Json,
-    status = HttpStatusCode.fromValue(status)
-)
-return@post
-                val body = try {
-                        call.receive<JsonObject>()
-                    } catch (t: Throwable) {
-                        call.respond(
-                            HttpStatusCode.BadRequest,
-                            rpcError(null, -32700, "JSON invalide: ${t.message}")
-                        )
-                        return@post
-                    }
-
-                    val id = body["id"]
-                    val method = body["method"]?.jsonPrimitive?.contentOrNull
-                    val params = body["params"]?.jsonObject
-
-                    val response: JsonObject? = when (method) {
-                        "initialize" -> buildJsonObject {
-                            put("jsonrpc", "2.0")
-                            if (id != null) put("id", id)
-                            putJsonObject("result") {
-                                put("protocolVersion", "2025-03-26")
-                                putJsonObject("capabilities") {
-                                    putJsonObject("tools") {}
-                                }
-                                putJsonObject("serverInfo") {
-                                    put("name", "sandbox-mcp-android")
-                                    put("version", "1.0.0")
-                                }
-                            }
-                        }
-
-                        "notifications/initialized" -> null
-
-                        "ping" -> buildJsonObject {
-                            put("jsonrpc", "2.0")
-                            if (id != null) put("id", id)
-                            putJsonObject("result") {}
-                        }
-
-                        "tools/list" -> buildJsonObject {
-                            put("jsonrpc", "2.0")
-                            if (id != null) put("id", id)
-                            putJsonObject("result") {
-                                put("tools", buildToolsList())
-                            }
-                        }
-
-                        "tools/call" -> handleToolCall(id, params)
-
-                        else -> rpcError(id, -32601, "Méthode non supportée: $method")
-                    }
-
-                    if (response == null) {
-                        call.respond(HttpStatusCode.Accepted)
-                    } else {
-                        call.respond(HttpStatusCode.OK, response)
-                    }
+                    val rawBody = call.receiveText()
+                    val (status, responseBody) = handleRawJsonRpc(rawBody)
+                    call.respondText(
+                        text = responseBody,
+                        contentType = ContentType.Application.Json,
+                        status = HttpStatusCode.fromValue(status)
+                    )
                 }
             }
         }.start(wait = false)
@@ -260,7 +203,7 @@ return@post
             putJsonObject("properties") {}
         }))
 
-        add(toolDef("get_screenshot", "Capture l'écran virtuel caché au format PNG (image base64).", buildJsonObject {
+        add(toolDef("get_screenshot", "Capture l'écran virtuel caché (image base64 + résumé).", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {}
         }))
@@ -368,8 +311,9 @@ return@post
                     val displayId = requireReadyDisplayId()
                         ?: return toolError(id, "Écran virtuel inactif. Démarre le service SandboxMCP.")
                     val res = ShizukuBridge.launchApp(pkg, displayId)
-                    delay(400)
-                    formatCommandResult(res, "Application '$pkg' lancée sur displayId=$displayId")
+                    delay(450)
+                    val actualDisplayId = SandboxDisplayManager.displayId.value.takeIf { it > 0 } ?: displayId
+                    formatCommandResult(res, "Application '$pkg' lancée en arrière-plan sur displayId=$actualDisplayId")
                 }
 
                 "stop_app" -> {
@@ -383,24 +327,44 @@ return@post
                 "get_ui_tree" -> {
                     val displayId = requireReadyDisplayId()
                         ?: return toolError(id, "Écran virtuel inactif.")
-                    val xml = ShizukuBridge.dumpUiTree(displayId)
-                    if (xml.isBlank()) {
-                        return toolError(id, "Impossible de lire l'arbre UI (l'app est peut-être vide ou protégée).")
+                    val raw = ShizukuBridge.dumpUiTree(displayId)
+                    val obj = try {
+                        JSONObject(raw)
+                    } catch (_: Throwable) {
+                        return toolError(id, "Réponse UI invalide pour displayId=$displayId.")
                     }
-                    val parsed = UiTreeParser.parseToJson(xml)
-                    textResult(parsed.toString())
+                    if (!obj.optBoolean("ok", false)) {
+                        val err = obj.optString("error", "Erreur inconnue")
+                        return toolError(id, "Impossible de lire l'arbre UI de l'écran virtuel (displayId=$displayId) : $err")
+                    }
+                    val elements = obj.optJSONArray("elements")
+                    if (elements == null || elements.length() == 0) {
+                        textResult("Aucun élément visible sur l'écran virtuel (displayId=$displayId). Lance d'abord une application avec launch_app.")
+                    } else {
+                        textResult(elements.toString())
+                    }
                 }
 
                 "get_screenshot" -> {
                     val displayId = requireReadyDisplayId()
                         ?: return toolError(id, "Écran virtuel inactif.")
-                    val b64 = ShizukuBridge.captureScreenshotBase64(displayId)
-                        ?: return toolError(id, "Aucune capture disponible (lance d'abord une app ou vérifie FLAG_SECURE).")
+                    val shot = ShizukuBridge.captureScreenshot(displayId)
+                        ?: return toolError(id, "Aucune capture disponible sur displayId=$displayId (lance d'abord une app ou vérifie FLAG_SECURE).")
+                    val sizeKb = ((shot.base64.length * 3) / 4) / 1024
+                    val dims = if (shot.width > 0 && shot.height > 0) ", ${shot.width}x${shot.height}" else ""
                     buildJsonArray {
                         add(buildJsonObject {
                             put("type", "image")
-                            put("data", b64)
-                            put("mimeType", "image/png")
+                            put("data", shot.base64)
+                            put("mimeType", shot.mimeType)
+                        })
+                        add(buildJsonObject {
+                            put("type", "text")
+                            put(
+                                "text",
+                                "Capture de l'écran virtuel réussie (displayId=$displayId$dims, ${sizeKb} Ko, ${shot.mimeType}). " +
+                                    "Si votre client MCP ne transmet pas les blocs image, utilisez get_ui_tree pour lire l'écran virtuel."
+                            )
                         })
                     }
                 }
