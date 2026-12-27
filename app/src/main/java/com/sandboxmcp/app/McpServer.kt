@@ -225,6 +225,22 @@ class McpServer(private val context: Context) {
             }
         }))
 
+        add(toolDef("long_press", "Effectue un appui long aux coordonnées (x, y) sur l'écran virtuel.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("x") { put("type", "integer") }
+                putJsonObject("y") { put("type", "integer") }
+                putJsonObject("duration_ms") {
+                    put("type", "integer")
+                    put("description", "Durée en millisecondes (défaut: 800, 300..5000).")
+                }
+            }
+            putJsonArray("required") {
+                add(JsonPrimitive("x"))
+                add(JsonPrimitive("y"))
+            }
+        }))
+
         add(toolDef("tap_text", "Clique sur un élément visible de l'écran virtuel par texte, contentDesc ou resourceId (sans avoir à calculer les coordonnées).", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
@@ -428,6 +444,17 @@ class McpServer(private val context: Context) {
                         ?: return toolError(id, "Écran virtuel inactif.")
                     val res = ShizukuBridge.tap(x, y, displayId)
                     formatCommandResult(res, "Tap effectué à ($x, $y) sur displayId=$displayId")
+            }
+
+            "long_press" -> {
+                val displayId = requireReadyDisplayId()
+                    ?: return toolError(id, "Écran virtuel inactif.")
+                val x = args["x"]?.jsonPrimitive?.intOrNull
+                val y = args["y"]?.jsonPrimitive?.intOrNull
+                if (x == null || y == null) return rpcError(id, -32602, "x et y requis")
+                val durationMs = (args["duration_ms"]?.jsonPrimitive?.intOrNull ?: 800).coerceIn(300, 5000)
+                val res = ShizukuBridge.longPress(x, y, durationMs, displayId)
+                formatCommandResult(res, "Appui long ($durationMs ms) effectué en ($x, $y).")
                 }
 
                 "tap_text" -> {
