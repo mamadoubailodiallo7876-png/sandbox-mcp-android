@@ -261,6 +261,11 @@ class McpServer(private val context: Context) {
             putJsonArray("required") { add(JsonPrimitive("key")) }
         }))
 
+        add(toolDef("get_status", "Retourne l'état complet du sandbox (Shizuku, écran virtuel, notifications, tiroir d'applications et profil isolé).", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {}
+        }))
+
         add(toolDef("list_notifications", "Liste les notifications actives du téléphone (lecture en arrière-plan).", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {}
@@ -418,6 +423,25 @@ class McpServer(private val context: Context) {
                         ?: return toolError(id, "Écran virtuel inactif.")
                     val res = ShizukuBridge.pressKey(key, displayId)
                     formatCommandResult(res, "Touche '$key' envoyée.")
+                }
+
+                "get_status" -> {
+                    val st = ShizukuBridge.status.value
+                    textResult(buildJsonObject {
+                        put("serverRunning", isRunning)
+                        put("displayId", SandboxDisplayManager.displayId.value)
+                        put("displayRunning", SandboxDisplayManager.isRunning)
+                        putJsonObject("shizuku") {
+                            put("binderAlive", st.binderAlive)
+                            put("permissionGranted", st.permissionGranted)
+                            put("serviceBound", st.serviceBound)
+                            put("detail", st.detail)
+                        }
+                        put("notificationsConnected", SandboxNotificationListener.isConnected)
+                        put("pinnedAppsCount", AppConfig.getPinnedApps(context).size)
+                        put("isolationEnabled", AppConfig.isIsolationEnabled(context))
+                        put("sandboxUserId", AppConfig.getSandboxUserId(context))
+                    }.toString())
                 }
 
                 "list_notifications" -> {
