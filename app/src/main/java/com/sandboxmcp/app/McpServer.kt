@@ -74,7 +74,7 @@ class McpServer(private val context: Context) {
                     }
                     putJsonObject("serverInfo") {
                         put("name", "sandbox-mcp-android")
-                        put("version", "1.4.1")
+                        put("version", "1.4.2")
                     }
                 }
             }
