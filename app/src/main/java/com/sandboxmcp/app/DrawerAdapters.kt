@@ -97,7 +97,10 @@ class PickerAppAdapter(
         } else {
             holder.icon.setImageResource(android.R.drawable.sym_def_app_icon)
         }
+        holder.checkBox.setOnCheckedChangeListener(null)
         holder.checkBox.isChecked = selectedPackages.contains(item.packageName)
+        holder.checkBox.isClickable = false
+        holder.checkBox.isFocusable = false
 
         holder.itemView.setOnClickListener {
             val nowChecked = !selectedPackages.contains(item.packageName)
