@@ -45,4 +45,15 @@ interface IShellService {
      * Returns JSON: {"ok":true,"displayId":...,"windowCount":...,"elements":[...]}
      */
     String dumpUiTreeForDisplay(int displayId) = 7;
+
+    /**
+     * Create a privileged concurrent session VirtualDisplay without an attached Surface.
+     * Returns the created displayId, or -1 on failure.
+     */
+    int createSessionDisplay(String name, int width, int height, int dpi) = 8;
+
+    /**
+     * Release the privileged session VirtualDisplay matching displayId if active.
+     */
+    void releaseSessionDisplay(int displayId) = 9;
 }
