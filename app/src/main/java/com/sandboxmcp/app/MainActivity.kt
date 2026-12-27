@@ -52,6 +52,7 @@ class MainActivity : AppCompatActivity() {
     private var lastRenderedVersion: Long = -1L
     private var isAppPickerOpen: Boolean = false
     private var isLaunchingApp: Boolean = false
+    private var activePackageName: String? = null
 
     private val requestNotifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
@@ -88,7 +89,7 @@ class MainActivity : AppCompatActivity() {
         updateProfileStatus()
         reloadAppDrawer()
         applyImmersiveMode(currentScreen == Screen.DISPLAY)
-        SandboxDisplayManager.isPreviewActive = (currentScreen == Screen.DISPLAY)
+        SandboxDisplayManager.isPreviewActive = (currentScreen == Screen.DISPLAY && !isLaunchingApp)
     }
 
     override fun onPause() {
@@ -207,12 +208,19 @@ class MainActivity : AppCompatActivity() {
 
         val isDisplay = (screen == Screen.DISPLAY)
         applyImmersiveMode(isDisplay)
-        SandboxDisplayManager.isPreviewActive = isDisplay
+        SandboxDisplayManager.isPreviewActive = (isDisplay && !isLaunchingApp)
 
         if (leavingDisplay) {
             lastRenderedVersion = -1L
             binding.ivPreview.setImageDrawable(null)
             SandboxDisplayManager.clearLatestFrame()
+            val pkgToStop = activePackageName
+            activePackageName = null
+            if (!pkgToStop.isNullOrBlank() && ShizukuBridge.status.value.serviceBound) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    ShizukuBridge.stopApp(pkgToStop)
+                }
+            }
         }
 
         if (isDisplay && !isLaunchingApp) {
@@ -484,6 +492,7 @@ class MainActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             isLaunchingApp = true
+            SandboxDisplayManager.isPreviewActive = false
             try {
                 if (!SandboxService.isRunning.value || SandboxDisplayManager.displayId.value < 0) {
                     SandboxService.start(this@MainActivity)
@@ -507,12 +516,24 @@ class MainActivity : AppCompatActivity() {
 
                 showScreen(Screen.DISPLAY)
 
+                // Ensure any previous app is stopped on the virtual display before launching the new one
+                val prevPkg = activePackageName
+                if (!prevPkg.isNullOrBlank() && prevPkg != app.packageName) {
+                    ShizukuBridge.stopApp(prevPkg)
+                }
+
                 AppLogs.log("Lancement isolé : ${app.label} → displayId=$displayId")
                 val res = ShizukuBridge.launchApp(app.packageName, displayId)
                 updateProfileStatus()
                 if (res.exitCode == 0) {
+                    activePackageName = app.packageName
+                    // Let Android draw the new app window before capturing the first frame
+                    delay(300)
+                    SandboxDisplayManager.clearLatestFrame()
+                    lastRenderedVersion = SandboxDisplayManager.frameVersion.get()
+                    SandboxDisplayManager.isPreviewActive = (currentScreen == Screen.DISPLAY)
                     SandboxDisplayManager.requestImmediateFrame()
-                    delay(250)
+                    delay(150)
                     refreshPreviewIfChanged()
                 } else {
                     showScreen(Screen.HOME)
@@ -522,6 +543,9 @@ class MainActivity : AppCompatActivity() {
                 }
             } finally {
                 isLaunchingApp = false
+                if (currentScreen == Screen.DISPLAY) {
+                    SandboxDisplayManager.isPreviewActive = true
+                }
             }
         }
     }
@@ -534,6 +558,9 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val res = ShizukuBridge.stopApp(app.packageName)
             if (res.exitCode == 0) {
+                if (activePackageName == app.packageName) {
+                    activePackageName = null
+                }
                 AppLogs.log("Arrêtée : ${app.label}")
                 Toast.makeText(this@MainActivity, "${app.label} arrêtée", Toast.LENGTH_SHORT).show()
                 delay(250)
@@ -612,6 +639,7 @@ class MainActivity : AppCompatActivity() {
                         ColorStateList.valueOf(Color.parseColor("#2563EB"))
                     binding.btnQuickToggle.setTextColor(Color.WHITE)
                     lastRenderedVersion = -1L
+                    activePackageName = null
                     binding.ivPreview.setImageDrawable(null)
                     binding.layoutScreenEmpty.visibility = View.VISIBLE
                 }
@@ -642,6 +670,7 @@ class MainActivity : AppCompatActivity() {
             binding.layoutScreenEmpty.visibility = View.VISIBLE
             return
         }
+        if (isLaunchingApp) return
         val ver = SandboxDisplayManager.frameVersion.get()
         if (!force && ver == lastRenderedVersion) {
             return
