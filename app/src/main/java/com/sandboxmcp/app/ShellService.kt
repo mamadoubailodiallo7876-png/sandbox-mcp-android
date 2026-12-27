@@ -78,7 +78,8 @@ class ShellService() : IShellService.Stub() {
         } catch (_: Throwable) {
             ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         } ?: return -1
-
+        val flagOwnDisplayGroup = 1 shl 11
+        val flagAlwaysUnlocked = 1 shl 12
         val flagPublic = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
         val flagOwnContent = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
         val flagSupportsTouch = 1 shl 6
@@ -87,6 +88,7 @@ class ShellService() : IShellService.Stub() {
         val flagTrusted = 1 shl 10
 
         val flagCandidates = intArrayOf(
+            flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked,
             flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted,
             flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent,
             flagPublic or flagOwnContent,
