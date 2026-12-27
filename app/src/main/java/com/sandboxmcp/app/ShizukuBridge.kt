@@ -144,6 +144,28 @@ object ShizukuBridge {
         }
     }
 
+    suspend fun createSessionDisplay(
+        name: String,
+        width: Int = 540,
+        height: Int = 1170,
+        dpi: Int = 240
+    ): Int = withContext(Dispatchers.IO) {
+        val svc = shellService ?: return@withContext -1
+        try {
+            svc.createSessionDisplay(name, width, height, dpi)
+        } catch (_: Throwable) {
+            -1
+        }
+    }
+
+    suspend fun releaseSessionDisplay(displayId: Int) = withContext(Dispatchers.IO) {
+        val svc = shellService ?: return@withContext
+        try {
+            svc.releaseSessionDisplay(displayId)
+        } catch (_: Throwable) {
+        }
+    }
+
     fun hasPermission(): Boolean {
         return try {
             Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
