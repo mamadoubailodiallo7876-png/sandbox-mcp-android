@@ -3,6 +3,7 @@ package com.sandboxmcp.app
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -29,6 +30,11 @@ class ShellService() : IShellService.Stub() {
 
     private var serviceContext: Context? = null
     private var virtualDisplay: VirtualDisplay? = null
+
+    private class ShellContextWrapper(base: Context) : ContextWrapper(base) {
+        override fun getPackageName(): String = "com.android.shell"
+        override fun getOpPackageName(): String = "com.android.shell"
+    }
 
     @Keep
     constructor(context: Context) : this() {
@@ -64,7 +70,14 @@ class ShellService() : IShellService.Stub() {
         releaseVirtualDisplay()
         val targetSurface = surface ?: return -1
         val ctx = resolveContext() ?: return -1
-        val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return -1
+           val shellCtx = ShellContextWrapper(ctx)
+        val dm = try {
+            val ctor = DisplayManager::class.java.getDeclaredConstructor(Context::class.java)
+            ctor.isAccessible = true
+            ctor.newInstance(shellCtx)
+        } catch (_: Throwable) {
+            ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        } ?: return -1
 
         val flagPublic = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
         val flagOwnContent = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
