@@ -179,12 +179,19 @@ object ShizukuBridge {
             return
         }
         try {
+            val pkgInfo = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+            val appVersionCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                pkgInfo.longVersionCode.toInt()
+            } else {
+                @Suppress("DEPRECATION")
+                pkgInfo.versionCode
+            }
             val args = Shizuku.UserServiceArgs(
                 ComponentName(ctx.packageName, ShellService::class.java.name)
             )
                 .daemon(false)
                 .processNameSuffix("sandbox_shell")
-                .version(3)
+                .version(appVersionCode)
             Shizuku.bindUserService(args, serviceConnection)
         } catch (t: Throwable) {
             AppLogs.log("Erreur bindUserService: ${t.message}")
