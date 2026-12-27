@@ -50,6 +50,8 @@ class MainActivity : AppCompatActivity() {
 
     private var currentScreen: Screen = Screen.HOME
     private var lastRenderedVersion: Long = -1L
+    private var isAppPickerOpen: Boolean = false
+    private var isLaunchingApp: Boolean = false
 
     private val requestNotifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
@@ -79,6 +81,9 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         ShizukuBridge.refreshStatus()
+        if (ShizukuBridge.hasPermission() && !ShizukuBridge.status.value.serviceBound) {
+            ShizukuBridge.bindShellService()
+        }
         updateNotificationStatus()
         updateProfileStatus()
         reloadAppDrawer()
@@ -194,6 +199,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showScreen(screen: Screen) {
+        val leavingDisplay = (currentScreen == Screen.DISPLAY && screen != Screen.DISPLAY)
         currentScreen = screen
         binding.viewHome.visibility = if (screen == Screen.HOME) View.VISIBLE else View.GONE
         binding.viewScreen.visibility = if (screen == Screen.DISPLAY) View.VISIBLE else View.GONE
@@ -203,7 +209,13 @@ class MainActivity : AppCompatActivity() {
         applyImmersiveMode(isDisplay)
         SandboxDisplayManager.isPreviewActive = isDisplay
 
-        if (isDisplay) {
+        if (leavingDisplay) {
+            lastRenderedVersion = -1L
+            binding.ivPreview.setImageDrawable(null)
+            SandboxDisplayManager.clearLatestFrame()
+        }
+
+        if (isDisplay && !isLaunchingApp) {
             SandboxDisplayManager.requestImmediateFrame()
             lifecycleScope.launch { refreshPreviewIfChanged(force = true) }
         }
@@ -341,6 +353,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAppPickerDialog() {
+        if (isAppPickerOpen) return
+        isAppPickerOpen = true
+
         lifecycleScope.launch {
             val allApps = withContext(Dispatchers.IO) {
                 val pm = packageManager
@@ -358,6 +373,11 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                     .sortedBy { it.label.lowercase() }
+            }
+
+            if (isFinishing || isDestroyed) {
+                isAppPickerOpen = false
+                return@launch
             }
 
             val dialogView = LayoutInflater.from(this@MainActivity)
@@ -378,10 +398,11 @@ class MainActivity : AppCompatActivity() {
                 override fun afterTextChanged(s: Editable?) = Unit
             })
 
-            MaterialAlertDialogBuilder(this@MainActivity)
+            val dialog = MaterialAlertDialogBuilder(this@MainActivity)
                 .setTitle("Importer des applications (isolées)")
                 .setView(dialogView)
-                .setPositiveButton("Enregistrer") { _, _ ->
+                .setPositiveButton("Enregistrer") { d, _ ->
+                    d.dismiss()
                     val selected = adapter.getSelectedPackages()
                     val newlyAdded = selected - previous
                     AppConfig.setPinnedApps(this@MainActivity, selected)
@@ -389,15 +410,17 @@ class MainActivity : AppCompatActivity() {
                     reloadAppDrawer()
 
                     if (newlyAdded.isNotEmpty() && ShizukuBridge.status.value.serviceBound && AppConfig.isIsolationEnabled(this@MainActivity)) {
-                        lifecycleScope.launch {
+                        lifecycleScope.launch(Dispatchers.IO) {
                             val (uid, err) = ShizukuBridge.ensureIsolatedProfile()
-                            updateProfileStatus()
+                            withContext(Dispatchers.Main) { updateProfileStatus() }
                             if (uid <= 0) {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "Profil isolé indisponible : $err",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        "Profil isolé indisponible : $err",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
                                 return@launch
                             }
                             var okCount = 0
@@ -405,16 +428,23 @@ class MainActivity : AppCompatActivity() {
                                 val res = ShizukuBridge.installAppInProfile(pkg, uid)
                                 if (res.exitCode == 0) okCount++
                             }
-                            Toast.makeText(
-                                this@MainActivity,
-                                "$okCount/${newlyAdded.size} app(s) clonée(s) en compte séparé (userId=$uid)",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "$okCount/${newlyAdded.size} app(s) clonée(s) en compte séparé (userId=$uid)",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         }
                     }
                 }
-                .setNegativeButton("Annuler", null)
-                .show()
+                .setNegativeButton("Annuler") { d, _ -> d.dismiss() }
+                .create()
+
+            dialog.setOnDismissListener {
+                isAppPickerOpen = false
+            }
+            dialog.show()
         }
     }
 
@@ -453,30 +483,45 @@ class MainActivity : AppCompatActivity() {
             return
         }
         lifecycleScope.launch {
-            if (!SandboxService.isRunning.value || SandboxDisplayManager.displayId.value < 0) {
-                SandboxService.start(this@MainActivity)
-                var waited = 0
-                while (SandboxDisplayManager.displayId.value < 0 && waited < 2000) {
-                    delay(100)
-                    waited += 100
+            isLaunchingApp = true
+            try {
+                if (!SandboxService.isRunning.value || SandboxDisplayManager.displayId.value < 0) {
+                    SandboxService.start(this@MainActivity)
+                    var waited = 0
+                    while (SandboxDisplayManager.displayId.value < 0 && waited < 2000) {
+                        delay(100)
+                        waited += 100
+                    }
                 }
-            }
-            val displayId = SandboxDisplayManager.displayId.value
-            if (displayId < 0) {
-                Toast.makeText(this@MainActivity, "Impossible de démarrer l'écran virtuel.", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            AppLogs.log("Lancement isolé : ${app.label} → displayId=$displayId")
-            val res = ShizukuBridge.launchApp(app.packageName, displayId)
-            updateProfileStatus()
-            if (res.exitCode == 0) {
+                val displayId = SandboxDisplayManager.displayId.value
+                if (displayId < 0) {
+                    Toast.makeText(this@MainActivity, "Impossible de démarrer l'écran virtuel.", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+
+                // Clear any stale bitmap from a previously opened app before showing the display
+                binding.ivPreview.setImageDrawable(null)
+                binding.layoutScreenEmpty.visibility = View.GONE
+                SandboxDisplayManager.clearLatestFrame()
+                lastRenderedVersion = SandboxDisplayManager.frameVersion.get()
+
                 showScreen(Screen.DISPLAY)
-                delay(300)
-                refreshPreviewIfChanged(force = true)
-            } else {
-                val err = res.stderr.ifBlank { res.stdout }.trim()
-                AppLogs.log("Erreur lancement ${app.label}: $err")
-                Toast.makeText(this@MainActivity, "Échec: $err", Toast.LENGTH_LONG).show()
+
+                AppLogs.log("Lancement isolé : ${app.label} → displayId=$displayId")
+                val res = ShizukuBridge.launchApp(app.packageName, displayId)
+                updateProfileStatus()
+                if (res.exitCode == 0) {
+                    SandboxDisplayManager.requestImmediateFrame()
+                    delay(250)
+                    refreshPreviewIfChanged()
+                } else {
+                    showScreen(Screen.HOME)
+                    val err = res.stderr.ifBlank { res.stdout }.trim()
+                    AppLogs.log("Erreur lancement ${app.label}: $err")
+                    Toast.makeText(this@MainActivity, "Échec: $err", Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                isLaunchingApp = false
             }
         }
     }
