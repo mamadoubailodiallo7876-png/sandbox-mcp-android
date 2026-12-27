@@ -101,6 +101,7 @@ class ShellService() : IShellService.Stub() {
                 val vd = dm.createVirtualDisplay(name, width, height, dpi, targetSurface, flags)
                 if (vd != null && vd.display != null && vd.display.displayId > 0) {
                     virtualDisplay = vd
+                    android.util.Log.i("ShellService", "VD ok id=" + vd.display.displayId + " flags=" + flags)
                     return vd.display.displayId
                 }
                 vd?.release()
