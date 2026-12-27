@@ -1,6 +1,8 @@
 package com.sandboxmcp.app
 
 import android.content.ComponentName
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
@@ -423,9 +425,57 @@ object ShizukuBridge {
         return exec("input -d $displayId swipe $x1 $y1 $x2 $y2 $durationMs")
     }
 
+    suspend fun longPress(x: Int, y: Int, durationMs: Int = 800, displayId: Int): CommandResult {
+        return exec("input -d $displayId swipe $x $y $x $y ${durationMs.coerceIn(300, 5000)}")
+    }
+
     suspend fun typeText(text: String, displayId: Int): CommandResult {
+        val hasNonAscii = text.any { it != '\n' && (it.code < 32 || it.code > 126) }
+        val textToType = if (hasNonAscii) {
+            val ctx = appContext
+            val copied = if (ctx != null) {
+                try {
+                    withContext(Dispatchers.Main) {
+                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        if (cm != null) {
+                            cm.setPrimaryClip(ClipData.newPlainText("sandbox-mcp", text))
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                } catch (_: Throwable) {
+                    false
+                }
+            } else {
+                false
+            }
+            if (copied) {
+                return exec("input -d $displayId keyevent 279")
+            }
+            java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD)
+                .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        } else {
+            text
+        }
+
+        if (textToType.contains('\n')) {
+            val lines = textToType.split('\n')
+            var lastResult = CommandResult(0, "", "")
+            for (i in lines.indices) {
+                val line = lines[i]
+                if (line.isNotEmpty()) {
+                    lastResult = exec("input -d $displayId text ${shellQuote(line.replace(" ", "%s"))}")
+                }
+                if (i < lines.lastIndex) {
+                    lastResult = exec("input -d $displayId keyevent 66")
+                }
+            }
+            return lastResult
+        }
+
         // Android's `input text` treats %s as space.
-        val encoded = text.replace(" ", "%s")
+        val encoded = textToType.replace(" ", "%s")
         return exec("input -d $displayId text ${shellQuote(encoded)}")
     }
 
