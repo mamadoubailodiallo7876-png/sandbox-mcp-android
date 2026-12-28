@@ -418,6 +418,36 @@ class ShellService() : IShellService.Stub() {
         }
     }
 
+    override fun injectMotionEvent(
+        displayId: Int,
+        action: Int,
+        x: Float,
+        y: Float,
+        downTimeMs: Long,
+        eventTimeMs: Long,
+    ): Boolean {
+        val event = android.view.MotionEvent.obtain(downTimeMs, eventTimeMs, action, x, y, 0)
+        return try {
+            event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            val setDisplayId = event.javaClass.getMethod("setDisplayId", Int::class.javaPrimitiveType)
+            setDisplayId.invoke(event, displayId)
+            val imClass = Class.forName("android.hardware.input.InputManager")
+            val im = imClass.getMethod("getInstance").invoke(null)
+            val injectMethod = imClass.getMethod(
+                "injectInputEvent",
+                android.view.InputEvent::class.java,
+                Int::class.javaPrimitiveType,
+            )
+            val result = injectMethod.invoke(im, event, 0)
+            (result as? Boolean) ?: false
+        } catch (t: Throwable) {
+            android.util.Log.w("ShellService", "injectMotionEvent failed for displayId=$displayId", t)
+            false
+        } finally {
+            event.recycle()
+        }
+    }
+
     companion object {
         private const val MAX_UI_NODES = 400
     }
