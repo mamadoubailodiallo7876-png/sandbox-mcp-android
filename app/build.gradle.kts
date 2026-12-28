@@ -16,6 +16,18 @@ android {
         versionName = "1.5.3"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val fixedKeystore = file("${System.getProperty("user.home")}/.android/debug.keystore")
+            if (fixedKeystore.exists()) {
+                storeFile = fixedKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+    
     buildTypes {
         release {
             isMinifyEnabled = false
