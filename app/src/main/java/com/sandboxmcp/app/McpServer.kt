@@ -191,7 +191,7 @@ class McpServer(private val context: Context) {
         add(toolDef("list_sessions", "Liste les sessions multi-écrans actives (après nettoyage des sessions expirées).", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {}
-        }))
+        }, readOnly = true))
 
         add(toolDef("list_apps", "Liste les applications installées (et indique celles ajoutées au tiroir d'applications).", buildJsonObject {
             put("type", "object")
@@ -205,7 +205,7 @@ class McpServer(private val context: Context) {
                     put("description", "Limiter aux applications ajoutées dans le tiroir (défaut: false).")
                 }
             }
-        }))
+        }, readOnly = true))
 
         add(toolDef("launch_app", "Lance une application sur l'écran virtuel caché sans toucher à l'écran principal.", buildJsonObject {
             put("type", "object")
@@ -241,7 +241,7 @@ class McpServer(private val context: Context) {
                     put("description", "ID de session optionnel (défaut: écran principal).")
                 }
             }
-        }))
+        }, readOnly = true))
 
         add(toolDef("get_screenshot", "Capture l'écran virtuel caché (image base64 + résumé).", buildJsonObject {
             put("type", "object")
@@ -255,7 +255,7 @@ class McpServer(private val context: Context) {
                     put("description", "Inclure les données base64 dans le bloc texte pour les clients MCP qui filtrent les blocs image (défaut: false).")
                 }
             }
-        }))
+        }, readOnly = true))
 
         add(toolDef("tap", "Simule un clic sur l'écran virtuel caché aux coordonnées (x, y).", buildJsonObject {
             put("type", "object")
@@ -337,7 +337,7 @@ class McpServer(private val context: Context) {
                 }
             }
             putJsonArray("required") { add(JsonPrimitive("query")) }
-        }))
+        }, readOnly = true))
 
         add(toolDef("swipe", "Simule un glissement / scroll sur l'écran virtuel caché.", buildJsonObject {
             put("type", "object")
@@ -390,12 +390,12 @@ class McpServer(private val context: Context) {
         add(toolDef("get_status", "Retourne l'état complet du sandbox (Shizuku, écran virtuel, notifications, tiroir d'applications et profil isolé).", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {}
-        }))
+        }, readOnly = true))
 
         add(toolDef("list_notifications", "Liste les notifications actives du téléphone (lecture en arrière-plan).", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {}
-        }))
+        }, readOnly = true))
 
         add(toolDef("reply_notification", "Répond directement à une notification compatible en arrière-plan.", buildJsonObject {
             put("type", "object")
@@ -413,6 +413,39 @@ class McpServer(private val context: Context) {
                 add(JsonPrimitive("key"))
                 add(JsonPrimitive("text"))
             }
+        }))
+
+        add(toolDef("run_batch", "Enchaîne plusieurs actions MCP (launch_app, tap, tap_text, long_press, swipe, type_text, press_key, wait_for, get_ui_tree) en un seul appel sur un écran ou une session.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("session_id") {
+                    put("type", "string")
+                    put("description", "ID de session optionnel partagé par défaut avec les actions du lot (défaut: écran principal).")
+                }
+                putJsonObject("actions") {
+                    put("type", "array")
+                    put("description", "Liste ordonnée d'actions MCP à exécuter (max 25).")
+                    putJsonObject("items") {
+                        put("type", "object")
+                        putJsonObject("properties") {
+                            putJsonObject("tool") {
+                                put("type", "string")
+                                put("description", "Nom de l'outil MCP à appeler.")
+                            }
+                            putJsonObject("args") {
+                                put("type", "object")
+                                put("description", "Arguments JSON passés à l'outil.")
+                            }
+                        }
+                        putJsonArray("required") { add(JsonPrimitive("tool")) }
+                    }
+                }
+                putJsonObject("stop_on_error") {
+                    put("type", "boolean")
+                    put("description", "Arrêter immédiatement le lot au premier échec (défaut: true).")
+                }
+            }
+            putJsonArray("required") { add(JsonPrimitive("actions")) }
         }))
     }
 
@@ -718,6 +751,94 @@ class McpServer(private val context: Context) {
                     textResult("Réponse envoyée.")
                 }
 
+                "run_batch" -> {
+                    val actions = args["actions"] as? JsonArray
+                        ?: return rpcError(id, -32602, "actions requis")
+                    if (actions.isEmpty()) {
+                        return toolError(id, "actions ne peut pas être vide.")
+                    }
+                    if (actions.size > 25) {
+                        return toolError(id, "Maximum 25 actions par lot run_batch.")
+                    }
+                    val defaultSessionId = args["session_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    val stopOnError = args["stop_on_error"]?.jsonPrimitive?.booleanOrNull ?: true
+                    val results = mutableListOf<JsonObject>()
+                    var allOk = true
+                    var completed = 0
+                    for ((index, item) in actions.withIndex()) {
+                        val actionObj = item as? JsonObject
+                        val actionTool = actionObj?.get("tool")?.jsonPrimitive?.contentOrNull?.trim()
+                        if (actionTool.isNullOrEmpty()) {
+                            allOk = false
+                            results.add(buildJsonObject {
+                                put("index", index)
+                                put("ok", false)
+                                put("error", "Champ 'tool' manquant ou invalide.")
+                            })
+                            if (stopOnError) break
+                            continue
+                        }
+                        if (actionTool == "run_batch") {
+                            allOk = false
+                            results.add(buildJsonObject {
+                                put("index", index)
+                                put("tool", actionTool)
+                                put("ok", false)
+                                put("error", "Récursion interdite : run_batch ne peut pas appeler run_batch.")
+                            })
+                            if (stopOnError) break
+                            continue
+                        }
+                        val rawArgs = actionObj["args"] as? JsonObject ?: buildJsonObject {}
+                        val mergedArgs = if (defaultSessionId != null && !rawArgs.containsKey("session_id")) {
+                            buildJsonObject {
+                                rawArgs.forEach { (k, v) -> put(k, v) }
+                                put("session_id", defaultSessionId)
+                            }
+                        } else {
+                            rawArgs
+                        }
+                        val response = handleToolCall(id, buildJsonObject {
+                            put("name", actionTool)
+                            put("arguments", mergedArgs)
+                        })
+                        val rpcErrorObj = response["error"] as? JsonObject
+                        val resultObj = response["result"] as? JsonObject
+                        val isErr = rpcErrorObj != null || (resultObj?.get("isError")?.jsonPrimitive?.booleanOrNull == true)
+                        if (isErr) {
+                            allOk = false
+                            val errText = rpcErrorObj?.get("message")?.jsonPrimitive?.contentOrNull
+                                ?: (resultObj?.get("content") as? JsonArray)?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+                                ?: "Erreur inconnue"
+                            results.add(buildJsonObject {
+                                put("index", index)
+                                put("tool", actionTool)
+                                put("ok", false)
+                                put("error", errText)
+                            })
+                            if (stopOnError) break
+                        } else {
+                            completed++
+                            val contentSummary = (resultObj?.get("content") as? JsonArray)?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+                            results.add(buildJsonObject {
+                                put("index", index)
+                                put("tool", actionTool)
+                                put("ok", true)
+                                if (contentSummary != null) put("output", contentSummary)
+                            })
+                        }
+                    }
+                    val summary = buildJsonObject {
+                        put("ok", allOk)
+                        put("completed", completed)
+                        put("total", actions.size)
+                        putJsonArray("results") {
+                            results.forEach { add(it) }
+                        }
+                    }
+                    textResult(jsonFormat.encodeToString(summary))
+                }
+
                 else -> return rpcError(id, -32601, "Tool inconnu: $name")
             }
 
@@ -812,11 +933,17 @@ class McpServer(private val context: Context) {
         return textResult(text)
     }
 
-    private fun toolDef(name: String, description: String, inputSchema: JsonObject): JsonObject =
+    private fun toolDef(name: String, description: String, inputSchema: JsonObject, readOnly: Boolean = false): JsonObject =
         buildJsonObject {
             put("name", name)
             put("description", description)
             put("inputSchema", inputSchema)
+            if (readOnly) {
+                putJsonObject("annotations") {
+                    put("readOnlyHint", true)
+                    put("destructiveHint", false)
+                }
+            }
         }
 
     private fun textResult(text: String): JsonArray = buildJsonArray {
