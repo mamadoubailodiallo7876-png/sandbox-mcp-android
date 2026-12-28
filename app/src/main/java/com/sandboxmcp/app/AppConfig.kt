@@ -16,6 +16,7 @@ object AppConfig {
     private const val KEY_SANDBOX_USER_ID = "sandbox_user_id"
     private const val KEY_ISOLATION_ENABLED = "isolation_enabled"
     private const val KEY_RELAY_URL = "relay_base_url"
+    private const val KEY_NATIVE_LAUNCH_MODE = "native_launch_mode"
 
     const val DEFAULT_HOST = "127.0.0.1"
     const val DEFAULT_PORT = 8080
@@ -103,6 +104,13 @@ object AppConfig {
 
     fun setIsolationEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ISOLATION_ENABLED, enabled).apply()
+    }
+
+    fun isNativeLaunchMode(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_NATIVE_LAUNCH_MODE, false)
+
+    fun setNativeLaunchMode(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_NATIVE_LAUNCH_MODE, enabled).apply()
     }
 
     fun getRelayBaseUrl(context: Context): String =
