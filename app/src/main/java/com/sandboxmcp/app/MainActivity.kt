@@ -105,7 +105,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupNavigation() {
-        binding.btnAddApps.setOnClickListener { showAppPickerDialog() }
+        binding.btnAddApps.setOnClickListener { showAppPickerDialog()  }
+        binding.btnLaunchModeToggle.setOnClickListener { toggleLaunchMode() }
+        updateLaunchModeButton()
         binding.btnQuickToggle.setOnClickListener { toggleService() }
         binding.btnOpenSettings.setOnClickListener {
             showScreen(Screen.SETTINGS)
@@ -505,10 +507,39 @@ class MainActivity : AppCompatActivity() {
         popup.show()
     }
 
+    private fun toggleLaunchMode() {
+        val next = !AppConfig.isNativeLaunchMode(this)
+        AppConfig.setNativeLaunchMode(this, next)
+        updateLaunchModeButton()
+        val msg = if (next) {
+            "Mode Natif activé : les apps s'ouvrent sur l'écran principal"
+        } else {
+            "Mode Sandbox activé : les apps s'ouvrent sur l'écran virtuel"
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun updateLaunchModeButton() {
+        val nativeMode = AppConfig.isNativeLaunchMode(this)
+        binding.btnLaunchModeToggle.text = if (nativeMode) "Natif" else "Sandbox"
+    }
+
     private fun launchAppInSandbox(app: InstalledAppItem) {
         if (!ShizukuBridge.status.value.serviceBound) {
             Toast.makeText(this, "Connecte d'abord Shizuku dans Paramètres.", Toast.LENGTH_SHORT).show()
             showScreen(Screen.SETTINGS)
+            return
+        }
+        if (AppConfig.isNativeLaunchMode(this)) {
+            lifecycleScope.launch {
+                AppLogs.log("Lancement natif : ${app.label} → displayId=0")
+                val res = ShizukuBridge.launchApp(app.packageName, 0)
+                if (res.exitCode != 0) {
+                    val err = res.stderr.ifBlank { res.stdout }.trim()
+                    AppLogs.log("Erreur lancement natif ${app.label}: $err")
+                    Toast.makeText(this@MainActivity, "Échec: $err", Toast.LENGTH_LONG).show()
+                }
+            }
             return
         }
         lifecycleScope.launch {
