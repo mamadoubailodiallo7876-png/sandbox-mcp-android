@@ -831,7 +831,7 @@ class McpServer(private val context: Context) {
                     }
                     val pinned = AppConfig.getPinnedApps(context)
                     val notifs = SandboxNotificationListener.listNotifications()
-                        .filter { pinned.contains(it.packageName) }
+                        .filter { pinned.contains(it.packageName) && (!AppConfig.isIsolationEnabled(context) || AppConfig.getSandboxUserId(context) <= 0 || it.userId == AppConfig.getSandboxUserId(context)) }
                     textResult(jsonFormat.encodeToString(notifs))
                 }
 
@@ -845,7 +845,7 @@ class McpServer(private val context: Context) {
                     }
                     val pinned = AppConfig.getPinnedApps(context)
                     val targetNotif = SandboxNotificationListener.listNotifications().find { it.key == key }
-                    if (targetNotif == null || !pinned.contains(targetNotif.packageName)) {
+                    if (targetNotif == null || !pinned.contains(targetNotif.packageName) || (AppConfig.isIsolationEnabled(context) && AppConfig.getSandboxUserId(context) > 0 && targetNotif.userId != AppConfig.getSandboxUserId(context))) {
                         return toolError(id, "Accès refusé : cette notification n'appartient pas à une application sélectionnée dans le tiroir.")
                     }
                     val ok = SandboxNotificationListener.replyToNotification(key, text)
