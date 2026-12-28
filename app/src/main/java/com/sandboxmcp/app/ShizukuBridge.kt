@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
@@ -52,6 +54,7 @@ data class ShizukuStatus(
  * and privileged sandbox commands (clone app, launch app on virtual display, tap, swipe, etc.).
  */
 object ShizukuBridge {
+    private val clipboardLock = Mutex()
     private const val REQUEST_CODE_SHIZUKU = 1001
     private const val SCREENSHOT_PATH = "/data/local/tmp/sandbox_screen.png"
     private const val CHUNK_SIZE = 192 * 1024 // 192 KB raw bytes -> safe under Binder 1 MB limit
@@ -462,6 +465,7 @@ object ShizukuBridge {
         val hasNonAscii = text.any { it != '\n' && (it.code < 32 || it.code > 126) }
         val textToType = if (hasNonAscii) {
             val ctx = appContext
+            clipboardLock.withLock {
             val copied = if (ctx != null) {
                 try {
                     withContext(Dispatchers.Main) {
@@ -480,7 +484,8 @@ object ShizukuBridge {
                 false
             }
             if (copied) {
-                return exec("input -d $displayId keyevent 279")
+                return exec("input -d $displayId keyevent 279").also { delay(120) }
+            }
             }
             java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD)
                 .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
