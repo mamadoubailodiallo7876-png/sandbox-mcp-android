@@ -92,8 +92,13 @@ class ShellService() : IShellService.Stub() {
         val flagRotatesWithContent = 1 shl 7
         val flagDestroyOnRemoval = 1 shl 8
         val flagTrusted = 1 shl 10
+        val flagShouldShowSysDeco = 1 shl 9
+        val flagOwnFocus = 1 shl 14
 
         val flagCandidates = intArrayOf(
+            flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagShouldShowSysDeco or flagTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked or flagOwnFocus,
+            flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagShouldShowSysDeco or flagTrusted or flagOwnDisplayGroup or flagOwnFocus,
+            flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked or flagOwnFocus,
             flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked,
             flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted or flagOwnDisplayGroup,
             flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted,
@@ -107,14 +112,33 @@ class ShellService() : IShellService.Stub() {
                 val vd = dm.createVirtualDisplay(name, width, height, dpi, surface, flags)
                 if (vd != null && vd.display != null && vd.display.displayId > 0) {
                     android.util.Log.i("ShellService", "VD ok id=" + vd.display.displayId + " flags=" + flags)
+                    applyLocalImePolicy(vd.display.displayId)
                     return vd
                 }
                 vd?.release()
-            } catch (_: Throwable) {
-                // Try next flag set
+            } catch (t: Throwable) {
+               android.util.Log.w("ShellService", "VD failed flags=$flags: ${t.message}")
             }
         }
         return null
+    }
+
+    private fun applyLocalImePolicy(displayId: Int) {
+        try {
+            val wmgClass = Class.forName("android.view.WindowManagerGlobal")
+            val getWm = wmgClass.getMethod("getWindowManagerService")
+            val iwm = getWm.invoke(null) ?: return
+            val setPolicy = iwm.javaClass.getMethod(
+                "setDisplayImePolicy",
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType
+            )
+            // 0 = WindowManager.DISPLAY_IME_POLICY_LOCAL
+            setPolicy.invoke(iwm, displayId, 0)
+            android.util.Log.i("ShellService", "IME policy LOCAL applied for displayId=$displayId")
+        } catch (t: Throwable) {
+            android.util.Log.w("ShellService", "IME policy LOCAL failed for displayId=$displayId: ${t.message}")
+        }
     }
 
     @Synchronized
