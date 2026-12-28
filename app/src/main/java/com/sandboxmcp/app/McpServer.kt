@@ -473,6 +473,32 @@ class McpServer(private val context: Context) {
                 add(JsonPrimitive("content_base64"))
             }
         }, readOnly = false))
+
+        add(toolDef("push_file_from_url", "Télécharge un fichier (audio, image, PDF, etc.) depuis une URL HTTP/HTTPS dans le stockage partagé du téléphone (/sdcard/Download, Music, Documents ou Pictures) et l'indexe pour WhatsApp/Galerie.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("url") {
+                    put("type", "string")
+                    put("description", "URL HTTP/HTTPS directe du fichier à télécharger (max 25 Mo).")
+                }
+                putJsonObject("filename") {
+                    put("type", "string")
+                    put("description", "Nom du fichier de destination (ex. \"vocal.mp3\", sans chemin).")
+                }
+                putJsonObject("folder") {
+                    put("type", "string")
+                    put("description", "Sous-dossier autorisé parmi \"Download\", \"Music\", \"Documents\", \"Pictures\" (défaut: \"Download\").")
+                }
+                putJsonObject("scan_media") {
+                    put("type", "boolean")
+                    put("description", "Indexer le fichier dans MediaStore (défaut: true).")
+                }
+            }
+            putJsonArray("required") {
+                add(JsonPrimitive("url"))
+                add(JsonPrimitive("filename"))
+            }
+        }, readOnly = false))
     }
 
     private suspend fun handleToolCall(id: JsonElement?, params: JsonObject?): JsonObject {
@@ -922,6 +948,82 @@ class McpServer(private val context: Context) {
                             put("bytes", bytes.size)
                         }
                         textResult(jsonFormat.encodeToString(out))
+                    } finally {
+                        tmp.delete()
+                    }
+                }
+
+                "push_file_from_url" -> {
+                    requireShizuku() ?: return toolError(id, "Shizuku non connecté.")
+                    val rawUrl = args["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (!rawUrl.startsWith("https://", ignoreCase = true) && !rawUrl.startsWith("http://", ignoreCase = true)) {
+                        return toolError(id, "Paramètre 'url' invalide (HTTP/HTTPS requis).")
+                    }
+                    val rawName = args["filename"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val safeName = java.io.File(rawName).name.trim()
+                    if (safeName.isEmpty() || safeName.contains("..") || safeName.contains("/") || safeName.contains("\\")) {
+                        return toolError(id, "Paramètre 'filename' invalide.")
+                    }
+                    val allowedFolders = setOf("Download", "Music", "Documents", "Pictures")
+                    val rawFolder = args["folder"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val safeFolder = if (rawFolder in allowedFolders) rawFolder else "Download"
+                    val scanMedia = args["scan_media"]?.jsonPrimitive?.booleanOrNull ?: true
+                    val maxBytes = 25L * 1024L * 1024L
+                    val tmpDir = context.getExternalFilesDir(null) ?: context.externalCacheDir ?: context.cacheDir
+                    val tmp = java.io.File(tmpDir, "pushurl_${System.currentTimeMillis()}_$safeName")
+                    try {
+                        var totalBytes = 0L
+                        val conn = (java.net.URL(rawUrl).openConnection() as java.net.HttpURLConnection).apply {
+                            connectTimeout = 15000
+                            readTimeout = 30000
+                            instanceFollowRedirects = true
+                            requestMethod = "GET"
+                        }
+                        try {
+                            val code = conn.responseCode
+                            if (code !in 200..299) {
+                                return toolError(id, "Échec téléchargement HTTP $code.")
+                            }
+                            conn.inputStream.use { input ->
+                                java.io.FileOutputStream(tmp).use { output ->
+                                    val buffer = ByteArray(16 * 1024)
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read == -1) break
+                                        totalBytes += read
+                                        if (totalBytes > maxBytes) {
+                                            return toolError(id, "Fichier trop volumineux (> 25 Mo).")
+                                        }
+                                        output.write(buffer, 0, read)
+                                    }
+                                }
+                            }
+                        } finally {
+                            conn.disconnect()
+                        }
+                        if (totalBytes <= 0L) {
+                            return toolError(id, "Fichier téléchargé vide.")
+                        }
+                        val destDir = "/sdcard/$safeFolder"
+                        val dest = "$destDir/$safeName"
+                        val escDir = destDir.replace("'", "'\\''")
+                        val escTmp = tmp.absolutePath.replace("'", "'\\''")
+                        val escDest = dest.replace("'", "'\\''")
+                        val cpRes = ShizukuBridge.exec("mkdir -p '$escDir' && cp '$escTmp' '$escDest' && chmod 644 '$escDest'")
+                        if (cpRes.exitCode != 0) {
+                            return toolError(id, "Erreur copie (${cpRes.exitCode}): ${cpRes.stderr.ifBlank { cpRes.stdout }.trim()}")
+                        }
+                        if (scanMedia) {
+                            ShizukuBridge.exec("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$escDest'")
+                        }
+                        val out = buildJsonObject {
+                            put("ok", true)
+                            put("path", dest)
+                            put("bytes", totalBytes)
+                        }
+                        textResult(jsonFormat.encodeToString(out))
+                    } catch (e: Exception) {
+                        return toolError(id, "Erreur push_file_from_url: ${e.message}")
                     } finally {
                         tmp.delete()
                     }
