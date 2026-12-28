@@ -448,7 +448,7 @@ class McpServer(private val context: Context) {
             putJsonArray("required") { add(JsonPrimitive("actions")) }
         }))
 
-        add(toolDef("push_file", "Dépose un fichier (audio, image, PDF, etc.) encodé en Base64 dans le stockage partagé du téléphone (/sdcard/Download, Music, Documents ou Pictures) et l'indexe pour WhatsApp/Galerie.", buildJsonObject {
+        add(toolDef("push_file", "Dépose un fichier (audio, image, PDF, etc.) encodé en Base64 dans le stockage partagé du téléphone (/sdcard/Download, Music, Documents, Pictures, Movies ou DCIM) et l'indexe pour WhatsApp/Galerie.", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
                 putJsonObject("filename") {
@@ -461,7 +461,7 @@ class McpServer(private val context: Context) {
                 }
                 putJsonObject("folder") {
                     put("type", "string")
-                    put("description", "Sous-dossier autorisé parmi \"Download\", \"Music\", \"Documents\", \"Pictures\" (défaut: \"Download\").")
+                    put("description", "Sous-dossier autorisé parmi \"Download\", \"Music\", \"Documents\", \"Pictures\", \"Movies\", \"DCIM\" (défaut: \"Download\").")
                 }
                 putJsonObject("scan_media") {
                     put("type", "boolean")
@@ -474,7 +474,7 @@ class McpServer(private val context: Context) {
             }
         }, readOnly = false))
 
-        add(toolDef("push_file_from_url", "Télécharge un fichier (audio, image, PDF, etc.) depuis une URL HTTP/HTTPS dans le stockage partagé du téléphone (/sdcard/Download, Music, Documents ou Pictures) et l'indexe pour WhatsApp/Galerie.", buildJsonObject {
+        add(toolDef("push_file_from_url", "Télécharge un fichier (audio, image, PDF, etc.) depuis une URL HTTP/HTTPS dans le stockage partagé du téléphone (/sdcard/Download, Music, Documents, Pictures, Movies ou DCIM) et l'indexe pour WhatsApp/Galerie.", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
                 putJsonObject("url") {
@@ -487,7 +487,7 @@ class McpServer(private val context: Context) {
                 }
                 putJsonObject("folder") {
                     put("type", "string")
-                    put("description", "Sous-dossier autorisé parmi \"Download\", \"Music\", \"Documents\", \"Pictures\" (défaut: \"Download\").")
+                    put("description", "Sous-dossier autorisé parmi \"Download\", \"Music\", \"Documents\", \"Pictures\", \"Movies\", \"DCIM\" (défaut: \"Download\").")
                 }
                 putJsonObject("scan_media") {
                     put("type", "boolean")
@@ -524,7 +524,7 @@ class McpServer(private val context: Context) {
                 }
                 putJsonObject("folder") {
                     put("type", "string")
-                    put("description", "Sous-dossier autorisé parmi \"Download\", \"Music\", \"Documents\", \"Pictures\" (défaut: \"Download\").")
+                    put("description", "Sous-dossier autorisé parmi \"Download\", \"Music\", \"Documents\", \"Pictures\", \"Movies\", \"DCIM\" (défaut: \"Download\").")
                 }
                 putJsonObject("scan_media") {
                     put("type", "boolean")
@@ -536,6 +536,41 @@ class McpServer(private val context: Context) {
                 add(JsonPrimitive("chunk_base64"))
             }
         }, readOnly = false))
+
+        add(toolDef("list_sandbox_files", "Liste les fichiers présents dans le profil isolé (sandboxUserId) via MediaStore.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("folder") {
+                    put("type", "string")
+                    put("description", "Dossier parmi \"Download\", \"Music\", \"Documents\", \"Pictures\", \"Movies\", \"DCIM\", \"all\" (défaut: \"all\").")
+                }
+                putJsonObject("limit") {
+                    put("type", "integer")
+                    put("description", "Nombre maximal de fichiers à retourner (défaut: 30, max: 100).")
+                }
+            }
+        }, readOnly = true))
+
+        add(toolDef("pull_file_chunk", "Lit un morceau d'octets encodé en Base64 d'un fichier MediaStore (content://media/external/...) du profil isolé sans charger tout le fichier en mémoire.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("uri") {
+                    put("type", "string")
+                    put("description", "URI MediaStore du fichier (doit commencer par content://media/external/).")
+                }
+                putJsonObject("offset") {
+                    put("type", "integer")
+                    put("description", "Décalage en octets à partir du début du fichier (défaut: 0).")
+                }
+                putJsonObject("length") {
+                    put("type", "integer")
+                    put("description", "Nombre d'octets à lire (défaut: 24576, max: 49152).")
+                }
+            }
+            putJsonArray("required") {
+                add(JsonPrimitive("uri"))
+            }
+        }, readOnly = true))
     }
 
     private suspend fun handleToolCall(id: JsonElement?, params: JsonObject?): JsonObject {
@@ -950,7 +985,7 @@ class McpServer(private val context: Context) {
                     if (safeName.isEmpty() || safeName.contains("..") || safeName.contains("/") || safeName.contains("\\")) {
                         return toolError(id, "Paramètre 'filename' invalide.")
                     }
-                    val allowedFolders = setOf("Download", "Music", "Documents", "Pictures")
+                    val allowedFolders = setOf("Download", "Music", "Documents", "Pictures", "Movies", "DCIM")
                     val rawFolder = args["folder"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     val safeFolder = if (rawFolder in allowedFolders) rawFolder else "Download"
                     val scanMedia = args["scan_media"]?.jsonPrimitive?.booleanOrNull ?: true
@@ -993,7 +1028,7 @@ class McpServer(private val context: Context) {
                     if (safeName.isEmpty() || safeName.contains("..") || safeName.contains("/") || safeName.contains("\\")) {
                         return toolError(id, "Paramètre 'filename' invalide.")
                     }
-                    val allowedFolders = setOf("Download", "Music", "Documents", "Pictures")
+                    val allowedFolders = setOf("Download", "Music", "Documents", "Pictures", "Movies", "DCIM")
                     val rawFolder = args["folder"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     val safeFolder = if (rawFolder in allowedFolders) rawFolder else "Download"
                     val scanMedia = args["scan_media"]?.jsonPrimitive?.booleanOrNull ?: true
@@ -1097,7 +1132,7 @@ class McpServer(private val context: Context) {
                             if (safeName.isEmpty() || safeName.contains("..") || safeName.contains("/") || safeName.contains("\\")) {
                                 return toolError(id, "Paramètre 'filename' requis et invalide lors de finalize=true.")
                             }
-                            val allowedFolders = setOf("Download", "Music", "Documents", "Pictures")
+                            val allowedFolders = setOf("Download", "Music", "Documents", "Pictures", "Movies", "DCIM")
                             val rawFolder = args["folder"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                             val safeFolder = if (rawFolder in allowedFolders) rawFolder else "Download"
                             val scanMedia = args["scan_media"]?.jsonPrimitive?.booleanOrNull ?: true
@@ -1114,6 +1149,133 @@ class McpServer(private val context: Context) {
                         } finally {
                             partFile.delete()
                         }
+                    }
+                }
+                "list_sandbox_files" -> {
+                    requireShizuku() ?: return toolError(id, "Shizuku non connecté.")
+                    val isolated = AppConfig.isIsolationEnabled(context)
+                    val uid = AppConfig.getSandboxUserId(context)
+                    if (!isolated || uid <= 0) {
+                        return toolError(id, "Isolation sandbox inactive (sandboxUserId=$uid). Accès refusé hors profil isolé.")
+                    }
+                    val allowedFolders = setOf("Download", "Music", "Documents", "Pictures", "Movies", "DCIM", "all")
+                    val rawFolder = args["folder"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val folder = if (rawFolder in allowedFolders) rawFolder else "all"
+                    val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 30).coerceIn(1, 100)
+                    val collections = when (folder) {
+                        "Music" -> listOf("content://media/external/audio/media" to null)
+                        "Pictures" -> listOf("content://media/external/images/media" to "relative_path LIKE 'Pictures/%'")
+                        "Movies" -> listOf("content://media/external/video/media" to "relative_path LIKE 'Movies/%'")
+                        "DCIM" -> listOf(
+                            "content://media/external/images/media" to "relative_path LIKE 'DCIM/%'",
+                            "content://media/external/video/media" to "relative_path LIKE 'DCIM/%'"
+                        )
+                        "Download" -> listOf("content://media/external/downloads" to null)
+                        "Documents" -> listOf("content://media/external/file" to "relative_path LIKE 'Documents/%'")
+                        else -> listOf(
+                            "content://media/external/images/media" to null,
+                            "content://media/external/video/media" to null,
+                            "content://media/external/audio/media" to null,
+                            "content://media/external/downloads" to null,
+                            "content://media/external/file" to null
+                        )
+                    }
+                    val seen = mutableSetOf<String>()
+                    val items = mutableListOf<JsonObject>()
+                    for ((col, whereClause) in collections) {
+                        val wherePart = if (whereClause != null) " --where \"$whereClause\"" else ""
+                        val cmd = "content query --user $uid --uri '$col' --projection _id:_display_name:_size:mime_type:date_modified:relative_path$wherePart --sort 'date_modified DESC'"
+                        val res = ShizukuBridge.exec(cmd)
+                        if (res.exitCode != 0) continue
+                        for (line in res.stdout.lineSequence()) {
+                            if (!line.startsWith("Row:")) continue
+                            val rowId = Regex("\\b_id=(\\d+)").find(line)?.groupValues?.getOrNull(1) ?: continue
+                            val dispName = Regex("_display_name=(.*?)(?=,\\s*(?:_size|mime_type|date_modified|relative_path)=|$)").find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                            if (dispName.isEmpty() || dispName == "NULL") continue
+                            val size = Regex("\\b_size=(\\d+)").find(line)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                            val mime = Regex("mime_type=(.*?)(?=,\\s*(?:date_modified|relative_path)=|$)").find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                            val modified = Regex("\\bdate_modified=(\\d+)").find(line)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                            val relPath = Regex("relative_path=(.*)$").find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                            val dedupKey = "$relPath/$dispName:$size"
+                            if (!seen.add(dedupKey)) continue
+                            items.add(buildJsonObject {
+                                put("contentUri", "$col/$rowId")
+                                put("name", dispName)
+                                put("size", size)
+                                put("mimeType", if (mime == "NULL") "" else mime)
+                                put("relativePath", if (relPath == "NULL") "" else relPath)
+                                put("modified", modified)
+                            })
+                        }
+                    }
+                    val sorted = items.sortedByDescending { it["modified"]?.jsonPrimitive?.longOrNull ?: 0L }.take(limit)
+                    val out = buildJsonObject {
+                        put("ok", true)
+                        put("userId", uid)
+                        put("folder", folder)
+                        put("count", sorted.size)
+                        putJsonArray("files") { sorted.forEach { add(it) } }
+                    }
+                    textResult(jsonFormat.encodeToString(out))
+                }
+
+                "pull_file_chunk" -> {
+                    requireShizuku() ?: return toolError(id, "Shizuku non connecté.")
+                    val isolated = AppConfig.isIsolationEnabled(context)
+                    val uid = AppConfig.getSandboxUserId(context)
+                    if (!isolated || uid <= 0) {
+                        return toolError(id, "Isolation sandbox inactive (sandboxUserId=$uid). Accès refusé hors profil isolé.")
+                    }
+                    val uri = args["uri"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (!uri.startsWith("content://media/external/") || uri.contains("..") || uri.contains("\\") || uri.contains("'") || uri.contains("\"") || Regex("[;&|`$()<>\\s]").containsMatchIn(uri)) {
+                        return toolError(id, "Paramètre 'uri' invalide: doit commencer par content://media/external/ sans traversée de chemin.")
+                    }
+                    val offset = (args["offset"]?.jsonPrimitive?.longOrNull ?: 0L).coerceAtLeast(0L)
+                    val length = (args["length"]?.jsonPrimitive?.intOrNull ?: 24576).coerceIn(1, 49152)
+                    val qRes = ShizukuBridge.exec("content query --user $uid --uri '$uri' --projection _size")
+                    if (qRes.exitCode != 0) {
+                        val err = qRes.stderr.ifBlank { qRes.stdout }.trim()
+                        return toolError(id, "Erreur content query (user $uid): $err")
+                    }
+                    val totalBytes = Regex("\\b_size=(\\d+)").find(qRes.stdout)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: -1L
+                    if (totalBytes >= 0L && offset >= totalBytes) {
+                        val out = buildJsonObject {
+                            put("ok", true)
+                            put("uri", uri)
+                            put("totalBytes", totalBytes)
+                            put("offset", offset)
+                            put("bytesRead", 0)
+                            put("nextOffset", offset)
+                            put("done", true)
+                            put("chunk_base64", "")
+                        }
+                        textResult(jsonFormat.encodeToString(out))
+                    } else {
+                        val readCmd = "content read --user $uid --uri '$uri' | tail -c +${offset + 1} | head -c $length | base64"
+                        val rRes = ShizukuBridge.exec(readCmd)
+                        if (rRes.exitCode != 0) {
+                            val err = rRes.stderr.ifBlank { rRes.stdout }.trim()
+                            return toolError(id, "Erreur content read (user $uid): $err")
+                        }
+                        val cleanB64 = rRes.stdout.replace(Regex("\\s+"), "")
+                        val bytesRead = try {
+                            if (cleanB64.isEmpty()) 0 else android.util.Base64.decode(cleanB64, android.util.Base64.DEFAULT).size
+                        } catch (_: Exception) {
+                            0
+                        }
+                        val nextOffset = offset + bytesRead
+                        val done = bytesRead < length || (totalBytes >= 0L && nextOffset >= totalBytes)
+                        val out = buildJsonObject {
+                            put("ok", true)
+                            put("uri", uri)
+                            put("totalBytes", totalBytes)
+                            put("offset", offset)
+                            put("bytesRead", bytesRead)
+                            put("nextOffset", nextOffset)
+                            put("done", done)
+                            put("chunk_base64", cleanB64)
+                        }
+                        textResult(jsonFormat.encodeToString(out))
                     }
                 }
                 else -> return rpcError(id, -32601, "Tool inconnu: $name")
@@ -1206,12 +1368,17 @@ class McpServer(private val context: Context) {
             "mp3" -> "audio/mpeg"
             "ogg", "opus" -> "audio/ogg"
             "m4a" -> "audio/mp4"
+            "aac" -> "audio/aac"
             "wav" -> "audio/wav"
             "jpg", "jpeg" -> "image/jpeg"
             "png" -> "image/png"
             "webp" -> "image/webp"
             "gif" -> "image/gif"
             "mp4" -> "video/mp4"
+            "mov" -> "video/quicktime"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "3gp" -> "video/3gpp"
             "pdf" -> "application/pdf"
             "txt" -> "text/plain"
             "json" -> "application/json"
@@ -1222,7 +1389,7 @@ class McpServer(private val context: Context) {
     private fun resolveMediaCollection(folder: String, mime: String): String = when {
         folder == "Music" || mime.startsWith("audio/") -> "content://media/external/audio/media"
         folder == "Pictures" || mime.startsWith("image/") -> "content://media/external/images/media"
-        mime.startsWith("video/") -> "content://media/external/video/media"
+        mime.startsWith("video/") || folder == "Movies" || folder == "DCIM" -> "content://media/external/video/media"
         folder == "Download" -> "content://media/external/downloads"
         else -> "content://media/external/file"
     }
