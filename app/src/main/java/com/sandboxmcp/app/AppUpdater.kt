@@ -84,11 +84,12 @@ object AppUpdater {
                 if (cpRes.exitCode != 0) {
                     AppLogs.log("Échec copie MAJ (code ${cpRes.exitCode}) : ${cpRes.stderr}")
                 } else {
+                    val restartFlag = if (SandboxService.isRunning.value) " --ez auto_start true" else ""
                     val installCmd =
                         "rm -f /data/local/tmp/sandbox_update.log && " +
                             "setsid nohup sh -c 'pm install -r -d /data/local/tmp/sandbox_update.apk > /data/local/tmp/sandbox_update.log 2>&1; " +
                             "STATUS=\$?; rm -f /data/local/tmp/sandbox_update.apk; " +
-                            "if [ \$STATUS -eq 0 ]; then sleep 1; am start -n com.sandboxmcp.app/.MainActivity; fi' " +
+                            "if [ \$STATUS -eq 0 ]; then sleep 1; am start -n com.sandboxmcp.app/.MainActivity$restartFlag; fi' " +
                             "</dev/null >/dev/null 2>&1 &"
                     val res = ShizukuBridge.exec(installCmd)
                     if (res.exitCode == 0) {
