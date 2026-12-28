@@ -77,6 +77,14 @@ class MainActivity : AppCompatActivity() {
         observeState()
         startPreviewLoop()
         showScreen(Screen.HOME)
+
+        if (intent?.getBooleanExtra("auto_start", false) == true) {
+            intent.removeExtra("auto_start")
+            if (!SandboxService.isRunning.value) {
+                SandboxService.start(this)
+                AppLogs.log("Redémarrage automatique du serveur MCP après mise à jour")
+            }
+        }
     }
 
     override fun onResume() {
