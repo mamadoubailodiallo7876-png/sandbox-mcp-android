@@ -1385,7 +1385,7 @@ class McpServer(private val context: Context) {
                     }
                     val path = args["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     val basePrefix = "/storage/emulated/$uid/Android/media/"
-                    val hasBadChars = Regex("['\\";|&$`\\n\\r\\u0000-\\u001F\\u007F]").containsMatchIn(path)
+                    val hasBadChars = Regex("['\\\\\";|&$`\\n\\r\\u0000-\\u001F\\u007F]").containsMatchIn(path)
                     if (!path.startsWith(basePrefix) || path.contains("..") || hasBadChars || path.endsWith("/.nomedia") || path == ".nomedia") {
                         return toolError(id, "Paramètre 'path' invalide: chemin non autorisé ou caractères interdits.")
                     }
