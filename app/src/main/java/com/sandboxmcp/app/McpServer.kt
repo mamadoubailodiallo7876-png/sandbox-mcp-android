@@ -552,6 +552,41 @@ class McpServer(private val context: Context) {
             }
         }, readOnly = true))
 
+        add(toolDef("list_app_media", "Liste les fichiers et médias (y compris dans les dossiers contenant .nomedia) dans /storage/emulated/<sandboxUserId>/Android/media/<packageName>/ pour les applications épinglées dans le tiroir.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("package_name") {
+                    put("type", "string")
+                    put("description", "Nom de paquet d'une application épinglée dans le tiroir (optionnel; si omis, scanne toutes les applications épinglées).")
+                }
+                putJsonObject("limit") {
+                    put("type", "integer")
+                    put("description", "Nombre maximal de fichiers à retourner (défaut: 40, max: 100).")
+                }
+            }
+        }, readOnly = true))
+
+        add(toolDef("pull_app_media_chunk", "Lit un morceau d'octets encodé en Base64 d'un fichier dans /storage/emulated/<sandboxUserId>/Android/media/<packageName>/ (y compris les médias cachés par .nomedia) pour les applications épinglées dans le tiroir.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("path") {
+                    put("type", "string")
+                    put("description", "Chemin absolu du fichier dans /storage/emulated/<sandboxUserId>/Android/media/<packageName>/.")
+                }
+                putJsonObject("offset") {
+                    put("type", "integer")
+                    put("description", "Décalage en octets à partir du début du fichier (défaut: 0).")
+                }
+                putJsonObject("length") {
+                    put("type", "integer")
+                    put("description", "Nombre d'octets à lire (défaut: 24576, max: 49152).")
+                }
+            }
+            putJsonArray("required") {
+                add(JsonPrimitive("path"))
+            }
+        }, readOnly = true))
+
         add(toolDef("pull_file_chunk", "Lit un morceau d'octets encodé en Base64 d'un fichier MediaStore (content://media/external/...) du profil isolé sans charger tout le fichier en mémoire.", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
@@ -1269,6 +1304,142 @@ class McpServer(private val context: Context) {
                         val out = buildJsonObject {
                             put("ok", true)
                             put("uri", uri)
+                            put("totalBytes", totalBytes)
+                            put("offset", offset)
+                            put("bytesRead", bytesRead)
+                            put("nextOffset", nextOffset)
+                            put("done", done)
+                            put("chunk_base64", cleanB64)
+                        }
+                        textResult(jsonFormat.encodeToString(out))
+                    }
+                }
+                "list_app_media" -> {
+                    requireShizuku() ?: return toolError(id, "Shizuku non connecté.")
+                    val isolated = AppConfig.isIsolationEnabled(context)
+                    val uid = AppConfig.getSandboxUserId(context)
+                    if (!isolated || uid <= 0) {
+                        return toolError(id, "Isolation sandbox inactive (sandboxUserId=$uid). Accès refusé hors profil isolé.")
+                    }
+                    val pinned = AppConfig.getPinnedApps(context)
+                    val pkgRegex = Regex("^[a-zA-Z0-9._]+$")
+                    val requestedPkg = args["package_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val targetPkgs = if (requestedPkg.isNotEmpty()) {
+                        if (!pkgRegex.matches(requestedPkg) || requestedPkg !in pinned) {
+                            return toolError(id, "Paquet '$requestedPkg' non autorisé ou absent du tiroir d'applications.")
+                        }
+                        listOf(requestedPkg)
+                    } else {
+                        pinned.filter { pkgRegex.matches(it) }.sorted()
+                    }
+                    val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 40).coerceIn(1, 100)
+                    val baseDir = "/storage/emulated/$uid/Android/media"
+                    val filesJson = if (targetPkgs.isEmpty()) {
+                        buildJsonArray {}
+                    } else {
+                        val subCmds = targetPkgs.joinToString("; ") { pkg ->
+                            "[ -d '$baseDir/$pkg' ] && find '$baseDir/$pkg' -type f ! -name '.*' -exec stat -c '%Y|%s|%n' {} + 2>/dev/null"
+                        }
+                        val cmd = "{ $subCmds; } | sort -t'|' -k1,1nr | head -n $limit"
+                        val res = ShizukuBridge.exec(cmd)
+                        val arr = mutableListOf<JsonObject>()
+                        val prefix = "$baseDir/"
+                        for (rawLine in res.stdout.lineSequence()) {
+                            val line = rawLine.trim()
+                            if (line.isEmpty()) continue
+                            val parts = line.split("|", limit = 3)
+                            if (parts.size < 3) continue
+                            val modified = parts[0].toLongOrNull() ?: 0L
+                            val size = parts[1].toLongOrNull() ?: 0L
+                            val filePath = parts[2]
+                            if (!filePath.startsWith(prefix)) continue
+                            val rel = filePath.removePrefix(prefix)
+                            val pkg = rel.substringBefore('/')
+                            if (pkg !in pinned) continue
+                            val fileName = filePath.substringAfterLast('/')
+                            arr.add(buildJsonObject {
+                                put("path", filePath)
+                                put("packageName", pkg)
+                                put("name", fileName)
+                                put("size", size)
+                                put("modified", modified)
+                            })
+                        }
+                        JsonArray(arr)
+                    }
+                    val out = buildJsonObject {
+                        put("ok", true)
+                        put("userId", uid)
+                        put("packageName", if (requestedPkg.isEmpty()) null else requestedPkg)
+                        put("count", filesJson.size)
+                        put("files", filesJson)
+                    }
+                    textResult(jsonFormat.encodeToString(out))
+                }
+                "pull_app_media_chunk" -> {
+                    requireShizuku() ?: return toolError(id, "Shizuku non connecté.")
+                    val isolated = AppConfig.isIsolationEnabled(context)
+                    val uid = AppConfig.getSandboxUserId(context)
+                    if (!isolated || uid <= 0) {
+                        return toolError(id, "Isolation sandbox inactive (sandboxUserId=$uid). Accès refusé hors profil isolé.")
+                    }
+                    val path = args["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val basePrefix = "/storage/emulated/$uid/Android/media/"
+                    val hasBadChars = Regex("['\\";|&$`\\n\\r\\u0000-\\u001F\\u007F]").containsMatchIn(path)
+                    if (!path.startsWith(basePrefix) || path.contains("..") || hasBadChars || path.endsWith("/.nomedia") || path == ".nomedia") {
+                        return toolError(id, "Paramètre 'path' invalide: chemin non autorisé ou caractères interdits.")
+                    }
+                    val rel = path.removePrefix(basePrefix)
+                    val slashIdx = rel.indexOf('/')
+                    if (slashIdx <= 0 || slashIdx == rel.length - 1) {
+                        return toolError(id, "Paramètre 'path' invalide: doit pointer vers un fichier dans /storage/emulated/$uid/Android/media/<packageName>/.")
+                    }
+                    val pkg = rel.substring(0, slashIdx)
+                    val pkgRegex = Regex("^[a-zA-Z0-9._]+$")
+                    if (!pkgRegex.matches(pkg) || pkg !in AppConfig.getPinnedApps(context)) {
+                        return toolError(id, "Paquet '$pkg' non autorisé ou absent du tiroir d'applications.")
+                    }
+                    val offset = (args["offset"]?.jsonPrimitive?.longOrNull ?: 0L).coerceAtLeast(0L)
+                    val length = (args["length"]?.jsonPrimitive?.intOrNull ?: 24576).coerceIn(1, 49152)
+                    val sRes = ShizukuBridge.exec("stat -c '%s' '$path'")
+                    if (sRes.exitCode != 0) {
+                        val err = sRes.stderr.ifBlank { sRes.stdout }.trim()
+                        return toolError(id, "Erreur stat (user $uid): $err")
+                    }
+                    val totalBytes = sRes.stdout.trim().toLongOrNull()
+                        ?: return toolError(id, "Taille de fichier invalide pour: $path")
+                    if (offset >= totalBytes) {
+                        val out = buildJsonObject {
+                            put("ok", true)
+                            put("path", path)
+                            put("packageName", pkg)
+                            put("totalBytes", totalBytes)
+                            put("offset", offset)
+                            put("bytesRead", 0)
+                            put("nextOffset", offset)
+                            put("done", true)
+                            put("chunk_base64", "")
+                        }
+                        textResult(jsonFormat.encodeToString(out))
+                    } else {
+                        val readCmd = "tail -c +${offset + 1} '$path' | head -c $length | base64"
+                        val rRes = ShizukuBridge.exec(readCmd)
+                        if (rRes.exitCode != 0) {
+                            val err = rRes.stderr.ifBlank { rRes.stdout }.trim()
+                            return toolError(id, "Erreur lecture média (user $uid): $err")
+                        }
+                        val cleanB64 = rRes.stdout.replace(Regex("\\s+"), "")
+                        val bytesRead = try {
+                            if (cleanB64.isEmpty()) 0 else android.util.Base64.decode(cleanB64, android.util.Base64.DEFAULT).size
+                        } catch (_: Exception) {
+                            0
+                        }
+                        val nextOffset = offset + bytesRead
+                        val done = bytesRead < length || nextOffset >= totalBytes
+                        val out = buildJsonObject {
+                            put("ok", true)
+                            put("path", path)
+                            put("packageName", pkg)
                             put("totalBytes", totalBytes)
                             put("offset", offset)
                             put("bytesRead", bytesRead)
