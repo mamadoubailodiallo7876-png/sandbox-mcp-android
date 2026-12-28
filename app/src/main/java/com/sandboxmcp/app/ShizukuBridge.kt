@@ -449,7 +449,32 @@ object ShizukuBridge {
         }
     }
 
+    fun injectMotionEvent(
+        displayId: Int,
+        action: Int,
+        x: Float,
+        y: Float,
+        downTimeMs: Long,
+        eventTimeMs: Long,
+    ): Boolean {
+        return try {
+            shellService?.injectMotionEvent(displayId, action, x, y, downTimeMs, eventTimeMs) ?: false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     suspend fun tap(x: Int, y: Int, displayId: Int): CommandResult {
+        val downTime = android.os.SystemClock.uptimeMillis()
+        val downOk = injectMotionEvent(displayId, android.view.MotionEvent.ACTION_DOWN, x.toFloat(), y.toFloat(), downTime, downTime)
+        if (downOk) {
+            delay(35)
+            val upTime = android.os.SystemClock.uptimeMillis()
+            val upOk = injectMotionEvent(displayId, android.view.MotionEvent.ACTION_UP, x.toFloat(), y.toFloat(), downTime, upTime)
+            if (upOk) {
+                return CommandResult(0, "injected", "")
+            }
+        }
         return exec("input -d $displayId tap $x $y")
     }
 
