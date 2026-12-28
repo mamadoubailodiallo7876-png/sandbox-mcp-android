@@ -497,7 +497,7 @@ class McpServer(private val context: Context) {
                     if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val res = ShizukuBridge.launchApp(pkg, displayId)
                     delay(450)
-                    val actualDisplayId = SandboxDisplayManager.displayId.value.takeIf { it > 0 } ?: displayId
+                    val actualDisplayId = displayId
                     formatCommandResult(res, "Application '$pkg' lancée en arrière-plan sur displayId=$actualDisplayId")
                 }
 
