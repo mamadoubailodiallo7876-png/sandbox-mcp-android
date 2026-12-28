@@ -930,7 +930,7 @@ class McpServer(private val context: Context) {
                     val tmp = java.io.File(tmpDir, "push_${System.currentTimeMillis()}_$safeName")
                     try {
                         tmp.writeBytes(bytes)
-                        val destDir = "/sdcard/$safeFolder"
+                        val (destDir, targetUser) = resolvePushDest(safeFolder)
                         val dest = "$destDir/$safeName"
                         val escDir = destDir.replace("'", "'\\''")
                         val escTmp = tmp.absolutePath.replace("'", "'\\''")
@@ -940,7 +940,7 @@ class McpServer(private val context: Context) {
                             return toolError(id, "Erreur copie (${cpRes.exitCode}): ${cpRes.stderr.ifBlank { cpRes.stdout }.trim()}")
                         }
                         if (scanMedia) {
-                            ShizukuBridge.exec("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$escDest'")
+                            ShizukuBridge.exec(if (targetUser != null) "am broadcast --user $targetUser -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$escDest'" else "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$escDest'")
                         }
                         val out = buildJsonObject {
                             put("ok", true)
@@ -1004,7 +1004,7 @@ class McpServer(private val context: Context) {
                         if (totalBytes <= 0L) {
                             return toolError(id, "Fichier téléchargé vide.")
                         }
-                        val destDir = "/sdcard/$safeFolder"
+                        val (destDir, targetUser) = resolvePushDest(safeFolder)
                         val dest = "$destDir/$safeName"
                         val escDir = destDir.replace("'", "'\\''")
                         val escTmp = tmp.absolutePath.replace("'", "'\\''")
@@ -1014,7 +1014,7 @@ class McpServer(private val context: Context) {
                             return toolError(id, "Erreur copie (${cpRes.exitCode}): ${cpRes.stderr.ifBlank { cpRes.stdout }.trim()}")
                         }
                         if (scanMedia) {
-                            ShizukuBridge.exec("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$escDest'")
+                            ShizukuBridge.exec(if (targetUser != null) "am broadcast --user $targetUser -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$escDest'" else "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$escDest'")
                         }
                         val out = buildJsonObject {
                             put("ok", true)
@@ -1113,7 +1113,8 @@ class McpServer(private val context: Context) {
     private fun requireShizuku(): Boolean? {
         return if (ShizukuBridge.status.value.serviceBound) true else null
     }
-
+    private fun resolvePushDest(folder: String): Pair<String, Int?> { val isolated = AppConfig.isIsolationEnabled(context); val uid = AppConfig.getSandboxUserId(context); return if (isolated && uid > 0) "/storage/emulated/$uid/$folder" to uid else "/sdcard/$folder" to null }
+    
     private fun formatCommandResult(res: CommandResult, successMessage: String): JsonArray {
         val text = if (res.exitCode == 0) {
             if (res.stdout.isNotBlank()) "$successMessage\n${res.stdout.trim()}" else successMessage
