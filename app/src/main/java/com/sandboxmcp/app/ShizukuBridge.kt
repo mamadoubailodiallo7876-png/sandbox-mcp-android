@@ -394,7 +394,7 @@ object ShizukuBridge {
 
     suspend fun launchApp(packageName: String, displayId: Int): CommandResult {
         SandboxDisplayManager.upgradeToPrivilegedIfNeeded()
-        val effectiveDisplayId = SandboxDisplayManager.displayId.value.takeIf { it > 0 } ?: displayId
+        val effectiveDisplayId = displayId
 
         val ctx = appContext
         val isolated = ctx != null && AppConfig.isIsolationEnabled(ctx)
