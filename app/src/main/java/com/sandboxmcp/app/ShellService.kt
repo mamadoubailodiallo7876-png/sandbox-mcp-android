@@ -5,6 +5,8 @@ import android.app.UiAutomation
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Rect
+import android.graphics.PixelFormat
+import android.media.ImageReader
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.os.HandlerThread
@@ -31,6 +33,7 @@ class ShellService() : IShellService.Stub() {
     private var serviceContext: Context? = null
     private var virtualDisplay: VirtualDisplay? = null
     private val sessionDisplays = mutableMapOf<Int, VirtualDisplay>()
+    private val sessionReaders = mutableMapOf<Int, ImageReader>()
     private val uiTreeLock = Any()
     
     private class ShellContextWrapper(base: Context) : ContextWrapper(base) {
@@ -47,6 +50,8 @@ class ShellService() : IShellService.Stub() {
         releaseVirtualDisplay()
         sessionDisplays.values.forEach { runCatching { it.release() } }
         sessionDisplays.clear()
+        sessionReaders.values.forEach { runCatching { it.close() } }
+        sessionReaders.clear()
         exitProcess(0)
     }
 
@@ -140,10 +145,14 @@ class ShellService() : IShellService.Stub() {
 
     @Synchronized
     override fun createSessionDisplay(name: String, width: Int, height: Int, dpi: Int): Int {
-        val vd = createDisplayWithFlags(name, width, height, dpi, null)
+        val reader = ImageReader.newInstance(width.coerceAtLeast(100), height.coerceAtLeast(100), PixelFormat.RGBA_8888, 2)
+        val vd = createDisplayWithFlags(name, width, height, dpi, reader.surface)
         val id = vd?.display?.displayId ?: -1
         if (id >= 0) {
             sessionDisplays[id] = vd!!
+            sessionReaders[id] = reader
+        } else {
+            runCatching { reader.close() }
         }
         return id
     }
@@ -152,6 +161,7 @@ class ShellService() : IShellService.Stub() {
     override fun releaseSessionDisplay(displayId: Int) {
         try {
             sessionDisplays.remove(displayId)?.release()
+            runCatching { sessionReaders.remove(displayId)?.close() }
         } catch (_: Throwable) {
             // Ignore release errors
         }
