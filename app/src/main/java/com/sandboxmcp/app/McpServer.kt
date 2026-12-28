@@ -447,6 +447,32 @@ class McpServer(private val context: Context) {
             }
             putJsonArray("required") { add(JsonPrimitive("actions")) }
         }))
+
+        add(toolDef("push_file", "Dépose un fichier (audio, image, PDF, etc.) encodé en Base64 dans le stockage partagé du téléphone (/sdcard/Download, Music, Documents ou Pictures) et l'indexe pour WhatsApp/Galerie.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("filename") {
+                    put("type", "string")
+                    put("description", "Nom du fichier (ex. \"message.mp3\", sans chemin).")
+                }
+                putJsonObject("content_base64") {
+                    put("type", "string")
+                    put("description", "Contenu binaire encodé en Base64 (max 5 Mo décodé).")
+                }
+                putJsonObject("folder") {
+                    put("type", "string")
+                    put("description", "Sous-dossier autorisé parmi \"Download\", \"Music\", \"Documents\", \"Pictures\" (défaut: \"Download\").")
+                }
+                putJsonObject("scan_media") {
+                    put("type", "boolean")
+                    put("description", "Indexer le fichier dans MediaStore (défaut: true).")
+                }
+            }
+            putJsonArray("required") {
+                add(JsonPrimitive("filename"))
+                add(JsonPrimitive("content_base64"))
+            }
+        }, readOnly = false))
     }
 
     private suspend fun handleToolCall(id: JsonElement?, params: JsonObject?): JsonObject {
@@ -837,6 +863,52 @@ class McpServer(private val context: Context) {
                         }
                     }
                     textResult(jsonFormat.encodeToString(summary))
+                }
+
+                "push_file" -> {
+                    requireShizuku() ?: return toolError(id, "Shizuku non connecté.")
+                    val rawName = args["filename"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val safeName = java.io.File(rawName).name.trim()
+                    if (safeName.isEmpty() || safeName.contains("..") || safeName.contains("/") || safeName.contains("\\")) {
+                        return toolError(id, "Paramètre 'filename' invalide.")
+                    }
+                    val allowedFolders = setOf("Download", "Music", "Documents", "Pictures")
+                    val rawFolder = args["folder"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val safeFolder = if (rawFolder in allowedFolders) rawFolder else "Download"
+                    val scanMedia = args["scan_media"]?.jsonPrimitive?.booleanOrNull ?: true
+                    val b64 = args["content_base64"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val bytes = try {
+                        android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    } catch (e: Exception) {
+                        return toolError(id, "Paramètre 'content_base64' invalide: ${e.message}")
+                    }
+                    if (bytes.isEmpty() || bytes.size > 5 * 1024 * 1024) {
+                        return toolError(id, "Taille du fichier invalide (vide ou > 5 Mo).")
+                    }
+                    val tmp = java.io.File(context.cacheDir, "push_${System.currentTimeMillis()}_$safeName")
+                    try {
+                        tmp.writeBytes(bytes)
+                        val destDir = "/sdcard/$safeFolder"
+                        val dest = "$destDir/$safeName"
+                        val escDir = destDir.replace("'", "'\\''")
+                        val escTmp = tmp.absolutePath.replace("'", "'\\''")
+                        val escDest = dest.replace("'", "'\\''")
+                        val cpRes = ShizukuBridge.exec("mkdir -p '$escDir' && cp '$escTmp' '$escDest' && chmod 644 '$escDest'")
+                        if (cpRes.exitCode != 0) {
+                            return toolError(id, "Erreur copie (${cpRes.exitCode}): ${cpRes.stderr.ifBlank { cpRes.stdout }.trim()}")
+                        }
+                        if (scanMedia) {
+                            ShizukuBridge.exec("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$escDest'")
+                        }
+                        val out = buildJsonObject {
+                            put("ok", true)
+                            put("path", dest)
+                            put("bytes", bytes.size)
+                        }
+                        textResult(jsonFormat.encodeToString(out))
+                    } finally {
+                        tmp.delete()
+                    }
                 }
 
                 else -> return rpcError(id, -32601, "Tool inconnu: $name")
