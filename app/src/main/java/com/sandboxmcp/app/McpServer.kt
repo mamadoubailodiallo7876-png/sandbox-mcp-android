@@ -538,7 +538,7 @@ class McpServer(private val context: Context) {
                     val drawerOnly = args["drawer_only"]?.jsonPrimitive?.booleanOrNull ?: false
                     val pinned = AppConfig.getPinnedApps(context)
                     val apps = ShizukuBridge.listApps(includeSystem || drawerOnly)
-                        .filter { !drawerOnly || pinned.contains(it.packageName) }
+                        .filter { pinned.contains(it.packageName) }
                         .map {
                             buildJsonObject {
                                 put("packageName", it.packageName)
@@ -552,6 +552,10 @@ class McpServer(private val context: Context) {
                 "launch_app" -> {
                     val pkg = args["package_name"]?.jsonPrimitive?.contentOrNull
                         ?: return rpcError(id, -32602, "package_name requis")
+                    val pinned = AppConfig.getPinnedApps(context)
+                    if (!pinned.contains(pkg)) {
+                        return toolError(id, "Accès refusé : '$pkg' n'est pas sélectionnée dans le tiroir d'applications.")
+                    }
                     val (displayId, displayErr) = resolveDisplayId(args)
                     if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val res = ShizukuBridge.launchApp(pkg, displayId)
@@ -563,6 +567,10 @@ class McpServer(private val context: Context) {
                 "stop_app" -> {
                     val pkg = args["package_name"]?.jsonPrimitive?.contentOrNull
                         ?: return rpcError(id, -32602, "package_name requis")
+                    val pinned = AppConfig.getPinnedApps(context)
+                    if (!pinned.contains(pkg)) {
+                        return toolError(id, "Accès refusé : '$pkg' n'est pas sélectionnée dans le tiroir d'applications.")
+                    }
                     requireShizuku() ?: return toolError(id, "Shizuku non connecté.")
                     val res = ShizukuBridge.stopApp(pkg)
                     formatCommandResult(res, "Application '$pkg' arrêtée.")
@@ -758,7 +766,9 @@ class McpServer(private val context: Context) {
                     if (!SandboxNotificationListener.isConnected) {
                         return toolError(id, "Accès aux notifications non activé dans les réglages Android.")
                     }
+                    val pinned = AppConfig.getPinnedApps(context)
                     val notifs = SandboxNotificationListener.listNotifications()
+                        .filter { pinned.contains(it.packageName) }
                     textResult(jsonFormat.encodeToString(notifs))
                 }
 
@@ -769,6 +779,11 @@ class McpServer(private val context: Context) {
                         ?: return rpcError(id, -32602, "text requis")
                     if (!SandboxNotificationListener.isConnected) {
                         return toolError(id, "Accès aux notifications non activé.")
+                    }
+                    val pinned = AppConfig.getPinnedApps(context)
+                    val targetNotif = SandboxNotificationListener.listNotifications().find { it.key == key }
+                    if (targetNotif == null || !pinned.contains(targetNotif.packageName)) {
+                        return toolError(id, "Accès refusé : cette notification n'appartient pas à une application sélectionnée dans le tiroir.")
                     }
                     val ok = SandboxNotificationListener.replyToNotification(key, text)
                     if (!ok) {
