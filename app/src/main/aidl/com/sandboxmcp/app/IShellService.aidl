@@ -56,4 +56,10 @@ interface IShellService {
      * Release the privileged session VirtualDisplay matching displayId if active.
      */
     void releaseSessionDisplay(int displayId) = 9;
+
+    /**
+     * Inject a MotionEvent directly into the given displayId without spawning `input`.
+     * Returns true on success, false if unavailable/denied.
+     */
+    boolean injectMotionEvent(int displayId, int action, float x, float y, long downTimeMs, long eventTimeMs) = 10;
 }
