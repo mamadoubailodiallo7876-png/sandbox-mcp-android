@@ -92,13 +92,11 @@ class ShellService() : IShellService.Stub() {
         val flagRotatesWithContent = 1 shl 7
         val flagDestroyOnRemoval = 1 shl 8
         val flagTrusted = 1 shl 10
-        val flagShouldShowSysDeco = 1 shl 9
         val flagOwnFocus = 1 shl 14
 
         val flagCandidates = intArrayOf(
-            flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagShouldShowSysDeco or flagTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked or flagOwnFocus,
-            flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagShouldShowSysDeco or flagTrusted or flagOwnDisplayGroup or flagOwnFocus,
             flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked or flagOwnFocus,
+            flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted or flagOwnDisplayGroup or flagOwnFocus,
             flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked,
             flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted or flagOwnDisplayGroup,
             flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted,
