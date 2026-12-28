@@ -930,21 +930,13 @@ class McpServer(private val context: Context) {
                     val tmp = java.io.File(tmpDir, "push_${System.currentTimeMillis()}_$safeName")
                     try {
                         tmp.writeBytes(bytes)
-                        val (destDir, targetUser) = resolvePushDest(safeFolder)
-                        val dest = "$destDir/$safeName"
-                        val escDir = destDir.replace("'", "'\\''")
-                        val escTmp = tmp.absolutePath.replace("'", "'\\''")
-                        val escDest = dest.replace("'", "'\\''")
-                        val cpRes = ShizukuBridge.exec("mkdir -p '$escDir' && cp '$escTmp' '$escDest' && chmod 644 '$escDest'")
-                        if (cpRes.exitCode != 0) {
-                            return toolError(id, "Erreur copie (${cpRes.exitCode}): ${cpRes.stderr.ifBlank { cpRes.stdout }.trim()}")
-                        }
-                        if (scanMedia) {
-                            ShizukuBridge.exec(if (targetUser != null) "am broadcast --user $targetUser -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$escDest'" else "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$escDest'")
+                        val (ok, destOrErr) = copyTempFileToDest(tmp, safeFolder, safeName, scanMedia)
+                        if (!ok) {
+                            return toolError(id, destOrErr)
                         }
                         val out = buildJsonObject {
                             put("ok", true)
-                            put("path", dest)
+                            put("path", destOrErr)
                             put("bytes", bytes.size)
                         }
                         textResult(jsonFormat.encodeToString(out))
@@ -1004,21 +996,13 @@ class McpServer(private val context: Context) {
                         if (totalBytes <= 0L) {
                             return toolError(id, "Fichier téléchargé vide.")
                         }
-                        val (destDir, targetUser) = resolvePushDest(safeFolder)
-                        val dest = "$destDir/$safeName"
-                        val escDir = destDir.replace("'", "'\\''")
-                        val escTmp = tmp.absolutePath.replace("'", "'\\''")
-                        val escDest = dest.replace("'", "'\\''")
-                        val cpRes = ShizukuBridge.exec("mkdir -p '$escDir' && cp '$escTmp' '$escDest' && chmod 644 '$escDest'")
-                        if (cpRes.exitCode != 0) {
-                            return toolError(id, "Erreur copie (${cpRes.exitCode}): ${cpRes.stderr.ifBlank { cpRes.stdout }.trim()}")
-                        }
-                        if (scanMedia) {
-                            ShizukuBridge.exec(if (targetUser != null) "am broadcast --user $targetUser -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$escDest'" else "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$escDest'")
+                        val (ok, destOrErr) = copyTempFileToDest(tmp, safeFolder, safeName, scanMedia)
+                        if (!ok) {
+                            return toolError(id, destOrErr)
                         }
                         val out = buildJsonObject {
                             put("ok", true)
-                            put("path", dest)
+                            put("path", destOrErr)
                             put("bytes", totalBytes)
                         }
                         textResult(jsonFormat.encodeToString(out))
@@ -1113,6 +1097,84 @@ class McpServer(private val context: Context) {
     private fun requireShizuku(): Boolean? {
         return if (ShizukuBridge.status.value.serviceBound) true else null
     }
+    private fun guessMimeType(name: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "mp3" -> "audio/mpeg"
+            "ogg", "opus" -> "audio/ogg"
+            "m4a" -> "audio/mp4"
+            "wav" -> "audio/wav"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "mp4" -> "video/mp4"
+            "pdf" -> "application/pdf"
+            "txt" -> "text/plain"
+            "json" -> "application/json"
+            else -> "application/octet-stream"
+        }
+    }
+
+    private fun resolveMediaCollection(folder: String, mime: String): String = when {
+        folder == "Music" || mime.startsWith("audio/") -> "content://media/external/audio/media"
+        folder == "Pictures" || mime.startsWith("image/") -> "content://media/external/images/media"
+        mime.startsWith("video/") -> "content://media/external/video/media"
+        folder == "Download" -> "content://media/external/downloads"
+        else -> "content://media/external/file"
+    }
+
+    private suspend fun copyTempFileToDest(
+        tmp: java.io.File,
+        safeFolder: String,
+        safeName: String,
+        scanMedia: Boolean
+    ): Pair<Boolean, String> {
+        val (destDir, targetUser) = resolvePushDest(safeFolder)
+        val dest = "$destDir/$safeName"
+        val escTmp = tmp.absolutePath.replace("'", "'\\''")
+        if (targetUser != null) {
+            val mime = guessMimeType(safeName)
+            val collection = resolveMediaCollection(safeFolder, mime)
+            val escName = safeName.replace("'", "'\\''")
+            val escNameSql = safeName.replace("'", "''")
+            val escRel = "$safeFolder/"
+            val insertCmd = "content insert --user $targetUser --uri '$collection' " +
+                "--bind '_display_name:s:$escName' " +
+                "--bind 'relative_path:s:$escRel' " +
+                "--bind 'mime_type:s:$mime'"
+            val insRes = ShizukuBridge.exec(insertCmd)
+            if (insRes.exitCode != 0) {
+                val err = insRes.stderr.ifBlank { insRes.stdout }.trim()
+                return false to "Erreur MediaStore insert (user $targetUser, code ${insRes.exitCode}): $err"
+            }
+            val qCmd = "content query --user $targetUser --uri '$collection' --projection _id " +
+                "--where \"_display_name='$escNameSql'\" --sort '_id DESC'"
+            val qRes = ShizukuBridge.exec(qCmd)
+            val rowId = Regex("_id=(\\d+)").find(qRes.stdout)?.groupValues?.getOrNull(1)
+            if (rowId.isNullOrBlank()) {
+                return false to "Entrée MediaStore introuvable après insert (user $targetUser): ${qRes.stdout.ifBlank { qRes.stderr }.trim()}"
+            }
+            val rowUri = "$collection/$rowId"
+            val wRes = ShizukuBridge.exec("content write --user $targetUser --uri '$rowUri' < '$escTmp'")
+            if (wRes.exitCode != 0) {
+                val err = wRes.stderr.ifBlank { wRes.stdout }.trim()
+                return false to "Erreur content write (user $targetUser, code ${wRes.exitCode}): $err"
+            }
+            return true to "$dest ($rowUri)"
+        }
+        val escDir = destDir.replace("'", "'\\''")
+        val escDest = dest.replace("'", "'\\''")
+        val cpRes = ShizukuBridge.exec("mkdir -p '$escDir' && cp '$escTmp' '$escDest' && chmod 644 '$escDest'")
+        if (cpRes.exitCode != 0) {
+            return false to "Erreur copie (${cpRes.exitCode}): ${cpRes.stderr.ifBlank { cpRes.stdout }.trim()}"
+        }
+        if (scanMedia) {
+            ShizukuBridge.exec("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$escDest'")
+        }
+        return true to dest
+    }
+
     private fun resolvePushDest(folder: String): Pair<String, Int?> { val isolated = AppConfig.isIsolationEnabled(context); val uid = AppConfig.getSandboxUserId(context); return if (isolated && uid > 0) "/storage/emulated/$uid/$folder" to uid else "/sdcard/$folder" to null }
     
     private fun formatCommandResult(res: CommandResult, successMessage: String): JsonArray {
