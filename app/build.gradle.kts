@@ -12,8 +12,8 @@ android {
         applicationId = "com.sandboxmcp.app"
         minSdk = 30
         targetSdk = 34
-        versionCode = 35
-        versionName = "1.6.9"
+        versionCode = 36
+        versionName = "1.7.0"
     }
 
     signingConfigs {
