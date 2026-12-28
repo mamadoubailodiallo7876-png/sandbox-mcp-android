@@ -22,6 +22,7 @@ object AppConfig {
     const val DEFAULT_WIDTH = 540
     const val DEFAULT_HEIGHT = 1280
     const val DEFAULT_DPI = 210
+    const val DEFAULT_RELAY_URL = "https://sandbox-mcp-android.ibnmansourdiallo.workers.dev"
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -105,7 +106,7 @@ object AppConfig {
     }
 
     fun getRelayBaseUrl(context: Context): String =
-    prefs(context).getString(KEY_RELAY_URL, "")?.trim().orEmpty()
+        prefs(context).getString(KEY_RELAY_URL, DEFAULT_RELAY_URL)?.trim().takeUnless { it.isNullOrBlank() } ?: DEFAULT_RELAY_URL
 
 fun setRelayBaseUrl(context: Context, url: String) {
     val normalized = url.trim().trimEnd('/')
