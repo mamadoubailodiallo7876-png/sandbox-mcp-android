@@ -536,35 +536,6 @@ class McpServer(private val context: Context) {
                 add(JsonPrimitive("chunk_base64"))
             }
         }, readOnly = false))
-        add(toolDef("speak_to_file", "Génère un fichier audio vocal (.wav) directement sur le téléphone via le moteur TextToSpeech Android intégré et le dépose dans le profil isolé (zéro URL, zéro curl, zéro Base64).", buildJsonObject {
-            put("type", "object")
-            putJsonObject("properties") {
-                putJsonObject("text") {
-                    put("type", "string")
-                    put("description", "Texte à convertir en voix (max 4000 caractères).")
-                }
-                putJsonObject("filename") {
-                    put("type", "string")
-                    put("description", "Nom du fichier audio de destination (ex. \"vocal.wav\").")
-                }
-                putJsonObject("language") {
-                    put("type", "string")
-                    put("description", "Code langue BCP-47 (ex. \"fr-FR\", \"en-US\", défaut: \"fr-FR\").")
-                }
-                putJsonObject("folder") {
-                    put("type", "string")
-                    put("description", "Sous-dossier autorisé parmi \"Download\", \"Music\", \"Documents\", \"Pictures\" (défaut: \"Music\").")
-                }
-                putJsonObject("scan_media") {
-                    put("type", "boolean")
-                    put("description", "Indexer le fichier dans MediaStore (défaut: true).")
-                }
-            }
-            putJsonArray("required") {
-                add(JsonPrimitive("text"))
-                add(JsonPrimitive("filename"))
-            }
-        }, readOnly = false))
     }
 
     private suspend fun handleToolCall(id: JsonElement?, params: JsonObject?): JsonObject {
@@ -1143,83 +1114,6 @@ class McpServer(private val context: Context) {
                         } finally {
                             partFile.delete()
                         }
-                    }
-                }
-                "speak_to_file" -> {
-                    requireShizuku() ?: return toolError(id, "Shizuku non connecté.")
-                    val text = args["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    if (text.isEmpty() || text.length > 4000) {
-                        return toolError(id, "Paramètre 'text' invalide (vide ou > 4000 caractères).")
-                    }
-                    val rawName = args["filename"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    val baseName = java.io.File(rawName).name.trim()
-                    if (baseName.isEmpty() || baseName.contains("..") || baseName.contains("/") || baseName.contains("\\")) {
-                        return toolError(id, "Paramètre 'filename' invalide.")
-                    }
-                    val safeName = if (baseName.lowercase().endsWith(".wav")) baseName else "$baseName.wav"
-                    val lang = args["language"]?.jsonPrimitive?.contentOrNull?.trim().takeUnless { it.isNullOrEmpty() } ?: "fr-FR"
-                    val allowedFolders = setOf("Download", "Music", "Documents", "Pictures")
-                    val rawFolder = args["folder"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    val safeFolder = if (rawFolder in allowedFolders) rawFolder else "Music"
-                    val scanMedia = args["scan_media"]?.jsonPrimitive?.booleanOrNull ?: true
-                    val tmpDir = context.getExternalFilesDir(null) ?: context.externalCacheDir ?: context.cacheDir
-                    val tmp = java.io.File(tmpDir, "tts_${System.currentTimeMillis()}_$safeName")
-                    var ttsInstance: android.speech.tts.TextToSpeech? = null
-                    try {
-                        val initStatus = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
-                            kotlinx.coroutines.suspendCancellableCoroutine<Int> { cont ->
-                                ttsInstance = android.speech.tts.TextToSpeech(context.applicationContext) { status ->
-                                    if (cont.isActive) cont.resumeWith(Result.success(status))
-                                }
-                            }
-                        } ?: -1
-                        val tts = ttsInstance
-                        if (initStatus != android.speech.tts.TextToSpeech.SUCCESS || tts == null) {
-                            return toolError(id, "Moteur TextToSpeech Android indisponible (status=$initStatus).")
-                        }
-                        val locale = java.util.Locale.forLanguageTag(lang)
-                        tts.language = locale
-                        val utteranceId = "mcp_tts_${System.currentTimeMillis()}"
-                        val synthOk = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
-                            kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { cont ->
-                                tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
-                                    override fun onStart(id: String?) {}
-                                    override fun onDone(id: String?) {
-                                        if (id == utteranceId && cont.isActive) cont.resumeWith(Result.success(true))
-                                    }
-                                    @Deprecated("Deprecated in Java")
-                                    override fun onError(id: String?) {
-                                        if (id == utteranceId && cont.isActive) cont.resumeWith(Result.success(false))
-                                    }
-                                    override fun onError(id: String?, errorCode: Int) {
-                                        if (id == utteranceId && cont.isActive) cont.resumeWith(Result.success(false))
-                                    }
-                                })
-                                val res = tts.synthesizeToFile(text, null, tmp, utteranceId)
-                                if (res != android.speech.tts.TextToSpeech.SUCCESS && cont.isActive) {
-                                    cont.resumeWith(Result.success(false))
-                                }
-                            }
-                        } ?: false
-                        if (!synthOk || !tmp.exists() || tmp.length() <= 0L) {
-                            return toolError(id, "Échec de la synthèse vocale Android (timeout ou fichier vide).")
-                        }
-                        val totalBytes = tmp.length()
-                        val (ok, destOrErr) = copyTempFileToDest(tmp, safeFolder, safeName, scanMedia)
-                        if (!ok) return toolError(id, destOrErr)
-                        val out = buildJsonObject {
-                            put("ok", true)
-                            put("path", destOrErr)
-                            put("bytes", totalBytes)
-                            put("language", lang)
-                        }
-                        textResult(jsonFormat.encodeToString(out))
-                    } catch (e: Exception) {
-                        return toolError(id, "Erreur speak_to_file: ${e.message}")
-                    } finally {
-                        try { ttsInstance?.stop() } catch (_: Throwable) {}
-                        try { ttsInstance?.shutdown() } catch (_: Throwable) {}
-                        tmp.delete()
                     }
                 }
                 else -> return rpcError(id, -32601, "Tool inconnu: $name")
