@@ -885,7 +885,8 @@ class McpServer(private val context: Context) {
                     if (bytes.isEmpty() || bytes.size > 5 * 1024 * 1024) {
                         return toolError(id, "Taille du fichier invalide (vide ou > 5 Mo).")
                     }
-                    val tmp = java.io.File(context.cacheDir, "push_${System.currentTimeMillis()}_$safeName")
+                    val tmpDir = context.getExternalFilesDir(null) ?: context.externalCacheDir ?: context.cacheDir
+                    val tmp = java.io.File(tmpDir, "push_${System.currentTimeMillis()}_$safeName")
                     try {
                         tmp.writeBytes(bytes)
                         val destDir = "/sdcard/$safeFolder"
