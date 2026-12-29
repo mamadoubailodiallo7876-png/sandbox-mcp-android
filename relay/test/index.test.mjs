@@ -97,7 +97,7 @@ function withMockWebSocketPair(fn) {
     });
 }
 
-test("auth rejects missing header, query token, /mcp/<token>, short and non-hex tokens", async () => {
+test("auth rejects missing header, query token, extra path segments, short and non-hex tokens", async () => {
   const { env, seenDoNames } = makeFakeEnv();
 
   const missing = await worker.fetch(new Request("https://relay.example/mcp", { method: "POST" }), env);
@@ -109,14 +109,14 @@ test("auth rejects missing header, query token, /mcp/<token>, short and non-hex 
   );
   assert.equal(queryTok.status, 401);
 
-  const pathTok = await worker.fetch(
-    new Request(`https://relay.example/mcp/${VALID_TOKEN}`, {
+  const extraPath = await worker.fetch(
+    new Request(`https://relay.example/mcp/${VALID_TOKEN}/extra`, {
       method: "POST",
       headers: { Authorization: `Bearer ${VALID_TOKEN}` },
     }),
     env
   );
-  assert.equal(pathTok.status, 404);
+  assert.equal(extraPath.status, 404);
 
   const shortTok = await worker.fetch(
     new Request("https://relay.example/mcp", {
@@ -137,6 +137,15 @@ test("auth rejects missing header, query token, /mcp/<token>, short and non-hex 
   assert.equal(nonHexTok.status, 401);
 
   assert.equal(seenDoNames.length, 0);
+
+  // Direct /mcp/<TOKEN> works for online MCP clients without custom headers and hashes DO ID
+  const directPathOk = await worker.fetch(
+    new Request(`https://relay.example/mcp/${VALID_TOKEN}`, { method: "POST" }),
+    env
+  );
+  assert.equal(directPathOk.status, 200);
+  const expectedHash = await sha256Hex(VALID_TOKEN);
+  assert.deepEqual(seenDoNames, [expectedHash]);
 });
 
 test("ALLOWED_TOKEN_HASHES returns 403 for unauthorized tokens and hashes DO name", async () => {

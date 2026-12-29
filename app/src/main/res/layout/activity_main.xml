@@ -471,7 +471,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
-                            android:text="Copier la commande MCP en ligne"
+                            android:text="Copier l'URL MCP en ligne"
                             android:textColor="#E2E8F0" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>

@@ -154,11 +154,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnCopyPublicUrl.setOnClickListener {
-            val cmd = AppConfig.getPublicClaudeCodeCommand(this)
-            if (cmd.isBlank()) {
+            val publicUrl = AppConfig.getPublicMcpUrl(this)
+            if (publicUrl.isBlank()) {
                 Toast.makeText(this, "Configure d'abord l'URL du relais", Toast.LENGTH_SHORT).show()
             } else {
-                copySensitiveText("Online MCP Command", cmd, "Commande MCP en ligne copiée !")
+                copySensitiveText("Online MCP URL", publicUrl, "URL MCP en ligne copiée !")
             }
         }
 
@@ -664,10 +664,8 @@ class MainActivity : AppCompatActivity() {
     private fun updateCommandText() {
         binding.tvClaudeCommand.text = AppConfig.getClaudeCodeCommand(this)
         val publicUrl = AppConfig.getPublicMcpUrl(this)
-        binding.tvPublicMcpUrl.text = if (publicUrl.isNotBlank()) {
-            "$publicUrl\nHeader: Authorization: Bearer <TOKEN>"
-        } else {
-            "Colle l'URL HTTPS de ton relais Cloudflare Worker ci-dessus pour activer MCP en ligne."
+        binding.tvPublicMcpUrl.text = publicUrl.ifBlank {
+            "Colle l'URL HTTPS de ton relais Cloudflare Worker ci-dessus pour obtenir ton URL MCP en ligne."
         }
     }
 

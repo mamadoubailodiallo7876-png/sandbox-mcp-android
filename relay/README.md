@@ -27,14 +27,12 @@ Ce relais expose votre serveur **SandboxMCP** Android en HTTPS, et ne répond **
    ```
 5. Copier l'URL HTTPS affichée par Wrangler et la coller dans **SandboxMCP → Paramètres → MCP en ligne (Relais)** puis appuyer sur **OK**.
 
-## Utilisation dans un client MCP en ligne
+## Utilisation dans n'importe quel client MCP en ligne
 
-Le jeton doit **toujours** être transmis dans l'en-tête HTTP `Authorization` (jamais dans l'URL) :
-- **Endpoint** : `<URL_DU_WORKER>/mcp`
-- **Header** : `Authorization: Bearer <TOKEN>`
+- **Sans header (1 seule URL à coller)** : `<URL_DU_WORKER>/mcp/<TOKEN>`
+- **Avec header Bearer (recommandé quand le client le supporte)** : `<URL_DU_WORKER>/mcp` + header `Authorization: Bearer <TOKEN>`
 - **Format du token** : 32 à 64 caractères hexadécimaux (généré automatiquement en 256 bits par l'app Android).
-
-Les routes `/mcp/<TOKEN>` et `?token=...` sont volontairement refusées (`401`/`404`).
+- **WebSocket téléphone (`/ws`)** : authentifié uniquement par header `Authorization: Bearer <TOKEN>` (`?token=...` refusé).
 
 ## Tests locaux
 

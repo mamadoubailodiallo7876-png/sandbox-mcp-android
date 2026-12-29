@@ -94,7 +94,7 @@ export default {
       return jsonResponse(
         {
           name: "SandboxMCP Online Relay",
-          usage: "POST /mcp with Authorization: Bearer <TOKEN>",
+          usage: "POST /mcp/<TOKEN> or POST /mcp with Authorization: Bearer <TOKEN>",
         },
         200,
         request,
@@ -102,11 +102,19 @@ export default {
       );
     }
 
-    if (url.pathname !== "/ws" && url.pathname !== "/health" && url.pathname !== "/mcp") {
+    const parts = url.pathname.split("/").filter(Boolean);
+    const isMcpPathToken = parts.length === 2 && parts[0] === "mcp";
+    const isAllowedRoute =
+      url.pathname === "/ws" ||
+      url.pathname === "/health" ||
+      url.pathname === "/mcp" ||
+      isMcpPathToken;
+
+    if (!isAllowedRoute) {
       return jsonResponse({ error: "Not found" }, 404, request, env);
     }
 
-    const token = extractBearerToken(request);
+    const token = extractBearerToken(request) || (isMcpPathToken ? parts[1].trim() : "");
     if (!isValidTokenFormat(token)) {
       return jsonResponse(
         { error: "Unauthorized: missing or invalid Bearer token" },
@@ -211,8 +219,9 @@ export class RelayHub {
       );
     }
 
-    // 3. MCP HTTP endpoint (exact /mcp only)
-    if (url.pathname === "/mcp") {
+    // 3. MCP HTTP endpoint (/mcp or /mcp/<TOKEN>)
+    const mcpParts = url.pathname.split("/").filter(Boolean);
+    if (url.pathname === "/mcp" || (mcpParts.length === 2 && mcpParts[0] === "mcp")) {
       if (request.method === "GET") {
         return new Response(null, {
           status: 405,

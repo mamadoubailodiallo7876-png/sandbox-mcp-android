@@ -130,12 +130,12 @@ object AppConfig {
     fun getPublicMcpUrl(context: Context): String {
         val base = getRelayBaseUrl(context)
         if (base.isBlank()) return ""
-        return "$base/mcp"
+        return "$base/mcp/${getToken(context)}"
     }
 
     fun getPublicClaudeCodeCommand(context: Context): String {
-        val publicUrl = getPublicMcpUrl(context)
-        if (publicUrl.isBlank()) return ""
-        return "claude mcp add --transport http sandbox-mcp-online $publicUrl --header \"Authorization: Bearer ${getToken(context)}\""
+        val base = getRelayBaseUrl(context)
+        if (base.isBlank()) return ""
+        return "claude mcp add --transport http sandbox-mcp-online $base/mcp --header \"Authorization: Bearer ${getToken(context)}\""
     }
 }
