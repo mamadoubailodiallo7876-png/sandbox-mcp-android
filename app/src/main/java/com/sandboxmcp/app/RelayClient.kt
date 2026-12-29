@@ -3,6 +3,7 @@ package com.sandboxmcp.app
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -26,16 +27,17 @@ class RelayClient(
     private val context: Context,
     private val mcpServer: McpServer
 ) {
-    private val client = OkHttpClient.Builder()
-        .pingInterval(25, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .build()
-
     private var scope: CoroutineScope? = null
+    private var reconnectJob: Job? = null
+
+    @Volatile
     private var webSocket: WebSocket? = null
 
     @Volatile
     private var shouldRun = false
+
+    @Volatile
+    private var reconnectAttempt = 0
 
     fun start() {
         val baseUrl = AppConfig.getRelayBaseUrl(context)
@@ -45,12 +47,15 @@ class RelayClient(
         }
         stop()
         shouldRun = true
+        reconnectAttempt = 0
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         connectInternal()
     }
 
     fun stop() {
         shouldRun = false
+        reconnectJob?.cancel()
+        reconnectJob = null
         try {
             webSocket?.close(1000, "Stopped by user")
         } catch (_: Throwable) {
@@ -73,19 +78,25 @@ class RelayClient(
             _state.value = "Non configuré (local uniquement)"
             return
         }
+        if (!baseUrl.startsWith("https://", ignoreCase = true)) {
+            shouldRun = false
+            _state.value = "URL relais invalide (HTTPS requis)"
+            AppLogs.log("Relais MCP refusé : seul HTTPS/WSS est autorisé")
+            return
+        }
         val token = AppConfig.getToken(context)
-        val wsBase = when {
-            baseUrl.startsWith("https://") -> "wss://" + baseUrl.removePrefix("https://")
-            baseUrl.startsWith("http://") -> "ws://" + baseUrl.removePrefix("http://")
-            else -> "wss://$baseUrl"
-        }.trimEnd('/')
-
-        val wsUrl = "$wsBase/ws?token=$token"
+        val wsBase = ("wss://" + baseUrl.substring("https://".length)).trimEnd('/')
+        val wsUrl = "$wsBase/ws"
         _state.value = "Connexion au relais..."
 
-        val request = Request.Builder().url(wsUrl).build()
-        webSocket = client.newWebSocket(request, object : WebSocketListener() {
+        val request = Request.Builder()
+            .url(wsUrl)
+            .header("Authorization", "Bearer $token")
+            .build()
+
+        webSocket = sharedClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
+                reconnectAttempt = 0
                 _state.value = "En ligne"
                 AppLogs.log("MCP en ligne connecté au relais")
             }
@@ -101,37 +112,41 @@ class RelayClient(
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                if (webSocket === ws) webSocket = null
-                scheduleReconnect("Déconnecté")
+                if (webSocket === ws) {
+                    webSocket = null
+                    scheduleReconnect("Déconnecté")
+                }
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                if (webSocket === ws) webSocket = null
-                AppLogs.log("Relais MCP erreur: ${t.message}")
-                scheduleReconnect("Reconnexion au relais...")
+                if (webSocket === ws) {
+                    webSocket = null
+                    AppLogs.log("Relais MCP erreur: ${t.message}")
+                    scheduleReconnect("Reconnexion au relais...")
+                }
             }
         })
     }
 
     private suspend fun handleIncomingFrame(ws: WebSocket, text: String) {
-        val json = try {
-            JSONObject(text)
-        } catch (_: Throwable) {
-            return
-        }
-        if (json.optString("type") == "pong") return
+        try {
+            val json = JSONObject(text)
+            if (json.optString("type") == "pong") return
 
-        val requestId = json.optString("requestId")
-        val rawBody = json.optString("body")
-        if (requestId.isBlank()) return
+            val requestId = json.optString("requestId")
+            val rawBody = json.optString("body")
+            if (requestId.isBlank()) return
 
-        val (status, responseBody) = mcpServer.handleRawJsonRpc(rawBody)
-        val reply = JSONObject().apply {
-            put("requestId", requestId)
-            put("status", status)
-            put("body", responseBody)
+            val (status, responseBody) = mcpServer.handleRawJsonRpc(rawBody)
+            val reply = JSONObject().apply {
+                put("requestId", requestId)
+                put("status", status)
+                put("body", responseBody)
+            }
+            ws.send(reply.toString())
+        } catch (t: Throwable) {
+            AppLogs.log("Relais MCP erreur frame: ${t.message}")
         }
-        ws.send(reply.toString())
     }
 
     private fun scheduleReconnect(label: String) {
@@ -139,9 +154,13 @@ class RelayClient(
             _state.value = "Hors ligne"
             return
         }
-        _state.value = label
-        scope?.launch {
-            delay(3000)
+        val activeScope = scope ?: return
+        reconnectJob?.cancel()
+        val delayMs = (3_000L shl reconnectAttempt.coerceAtMost(4)).coerceAtMost(60_000L)
+        reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(10)
+        _state.value = "$label (${delayMs / 1000}s)"
+        reconnectJob = activeScope.launch {
+            delay(delayMs)
             if (shouldRun) {
                 connectInternal()
             }
@@ -149,6 +168,11 @@ class RelayClient(
     }
 
     companion object {
+        private val sharedClient: OkHttpClient = OkHttpClient.Builder()
+            .pingInterval(25, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+
         private val _state = MutableStateFlow("Hors ligne")
         val state: StateFlow<String> = _state.asStateFlow()
     }

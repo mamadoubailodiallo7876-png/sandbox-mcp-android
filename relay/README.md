@@ -14,8 +14,30 @@ Ce relais expose votre serveur **SandboxMCP** Android en HTTPS, et ne répond **
    cd relay
    wrangler deploy
    ```
-3. Copier l'URL affichée par Wrangler et la coller dans **SandboxMCP → Paramètres → MCP en ligne (Relais)** puis appuyer sur **Enregistrer**.
+3. *(Recommandé)* Restreindre le relais à votre propre token via son hash SHA-256 :
+   ```bash
+   # Calculer le hash SHA-256 hex du token affiché dans l'app Android
+   printf '%s' '<TOKEN>' | sha256sum
+   wrangler secret put ALLOWED_TOKEN_HASHES
+   ```
+   Plusieurs hashes peuvent être séparés par des virgules.
+4. *(Optionnel)* Autoriser une origine web précise pour CORS (par défaut aucun en-tête `Access-Control-Allow-Origin` n'est émis) :
+   ```bash
+   wrangler secret put ALLOWED_ORIGIN
+   ```
+5. Copier l'URL HTTPS affichée par Wrangler et la coller dans **SandboxMCP → Paramètres → MCP en ligne (Relais)** puis appuyer sur **OK**.
 
-## Utilisation dans n'importe quel client MCP en ligne
-- **Sans header (1 seule URL à coller)** : `<URL_DU_WORKER>/mcp/<TOKEN>`
-- **Avec header Bearer** : URL `<URL_DU_WORKER>/mcp` + header `Authorization: Bearer <TOKEN>`
+## Utilisation dans un client MCP en ligne
+
+Le jeton doit **toujours** être transmis dans l'en-tête HTTP `Authorization` (jamais dans l'URL) :
+- **Endpoint** : `<URL_DU_WORKER>/mcp`
+- **Header** : `Authorization: Bearer <TOKEN>`
+- **Format du token** : 32 à 64 caractères hexadécimaux (généré automatiquement en 256 bits par l'app Android).
+
+Les routes `/mcp/<TOKEN>` et `?token=...` sont volontairement refusées (`401`/`404`).
+
+## Tests locaux
+
+```bash
+node --check relay/src/index.js && node --test relay/test/index.test.mjs
+```

@@ -35,10 +35,14 @@ class SandboxNotificationListener : NotificationListenerService() {
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         instanceRef = null
+        replyActions.clear()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        if (sbn == null) return; val uid = extractUserId(sbn); val sandboxUid = AppConfig.getSandboxUserId(this); if (AppConfig.isIsolationEnabled(this) && sandboxUid > 0 && uid != sandboxUid) return
+        if (sbn == null) return
+        val uid = extractUserId(sbn)
+        val sandboxUid = AppConfig.getSandboxUserId(this)
+        if (AppConfig.isIsolationEnabled(this) && sandboxUid > 0 && uid != sandboxUid) return
         val replyAction = findReplyAction(sbn.notification)
         if (replyAction != null) {
             replyActions[sbn.key] = replyAction
@@ -66,8 +70,12 @@ class SandboxNotificationListener : NotificationListenerService() {
             } catch (_: Throwable) {
                 emptyArray()
             }
+            val isolated = AppConfig.isIsolationEnabled(svc)
+            val sandboxUid = AppConfig.getSandboxUserId(svc)
             return active.mapNotNull { sbn ->
-                val uid = extractUserId(sbn); val sandboxUid = AppConfig.getSandboxUserId(svc); if (AppConfig.isIsolationEnabled(svc) && sandboxUid > 0 && uid != sandboxUid) return@mapNotNull null; val extras = sbn.notification?.extras ?: return@mapNotNull null
+                val uid = extractUserId(sbn)
+                if (isolated && sandboxUid > 0 && uid != sandboxUid) return@mapNotNull null
+                val extras = sbn.notification?.extras ?: return@mapNotNull null
                 val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
                 val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
                 val replyAction = findReplyAction(sbn.notification)
@@ -81,17 +89,23 @@ class SandboxNotificationListener : NotificationListenerService() {
                     title = title,
                     text = text,
                     postTime = sbn.postTime,
-                    canReply = replyAction != null, userId = uid
+                    canReply = replyAction != null,
+                    userId = uid
                 )
             }.sortedByDescending { it.postTime }
         }
 
         fun replyToNotification(key: String, replyText: String): Boolean {
             val svc = instanceRef?.get() ?: return false
-            val targetSbn = svc.activeNotifications?.firstOrNull { it.key == key }; val isolated = AppConfig.isIsolationEnabled(svc); val sandboxUid = AppConfig.getSandboxUserId(svc); if (isolated && sandboxUid > 0 && (targetSbn == null || extractUserId(targetSbn) != sandboxUid)) { replyActions.remove(key); return false }; val action = replyActions[key]
-                ?: svc.activeNotifications?.firstOrNull { it.key == key }
-                    ?.notification
-                    ?.let { findReplyAction(it) }
+            val targetSbn = svc.activeNotifications?.firstOrNull { it.key == key }
+            val isolated = AppConfig.isIsolationEnabled(svc)
+            val sandboxUid = AppConfig.getSandboxUserId(svc)
+            if (isolated && sandboxUid > 0 && (targetSbn == null || extractUserId(targetSbn) != sandboxUid)) {
+                replyActions.remove(key)
+                return false
+            }
+            val action = replyActions[key]
+                ?: targetSbn?.notification?.let { findReplyAction(it) }
                 ?: return false
 
             val remoteInputs = action.remoteInputs ?: return false
@@ -113,7 +127,22 @@ class SandboxNotificationListener : NotificationListenerService() {
             }
         }
 
-        private fun extractUserId(sbn: StatusBarNotification): Int { val handle = sbn.user ?: return -1; return try { val m = handle.javaClass.getMethod("getIdentifier"); (m.invoke(handle) as? Int) ?: -1 } catch (_: Throwable) { Regex("""UserHandle\{(-?\d+)\}""").find(handle.toString())?.groupValues?.getOrNull(1)?.toIntOrNull() ?: handle.hashCode() } }; private fun findReplyAction(notification: Notification?): Notification.Action? {
+        private fun extractUserId(sbn: StatusBarNotification): Int {
+            val handle = sbn.user ?: return -1
+            return try {
+                val m = handle.javaClass.getMethod("getIdentifier")
+                (m.invoke(handle) as? Int) ?: -1
+            } catch (_: Throwable) {
+                Regex("""UserHandle\{(-?\d+)\}""")
+                    .find(handle.toString())
+                    ?.groupValues
+                    ?.getOrNull(1)
+                    ?.toIntOrNull()
+                    ?: handle.hashCode()
+            }
+        }
+
+        private fun findReplyAction(notification: Notification?): Notification.Action? {
             val actions = notification?.actions ?: return null
             return actions.firstOrNull { action ->
                 !action.remoteInputs.isNullOrEmpty() && action.actionIntent != null

@@ -12,25 +12,33 @@ android {
         applicationId = "com.sandboxmcp.app"
         minSdk = 30
         targetSdk = 34
-        versionCode = 37
-        versionName = "1.7.1"
+        versionCode = 38
+        versionName = "1.7.2"
     }
 
     signingConfigs {
-        getByName("debug") {
-            val fixedKeystore = file("${System.getProperty("user.home")}/.android/debug.keystore")
-            if (fixedKeystore.exists()) {
-                storeFile = fixedKeystore
-                storePassword = "android"
-                keyAlias = "androiddebugkey"
-                keyPassword = "android"
+        val keystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
+        if (!keystorePath.isNullOrBlank()) {
+            val releaseKeystore = file(keystorePath)
+            if (releaseKeystore.exists()) {
+                create("release") {
+                    storeFile = releaseKeystore
+                    storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
+                    keyAlias = System.getenv("RELEASE_KEY_ALIAS")
+                    keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+                }
             }
         }
     }
-    
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            val releaseConfig = signingConfigs.findByName("release")
+            if (releaseConfig != null) {
+                signingConfig = releaseConfig
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -49,6 +57,7 @@ android {
 
     buildFeatures {
         aidl = true
+        buildConfig = true
         viewBinding = true
     }
 
@@ -83,4 +92,6 @@ dependencies {
     implementation("io.ktor:ktor-server-content-negotiation:2.3.12")
     implementation("io.ktor:ktor-serialization-kotlinx-json:2.3.12")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    testImplementation("junit:junit:4.13.2")
 }

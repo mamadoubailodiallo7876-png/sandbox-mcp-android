@@ -34,6 +34,8 @@ class ShellService() : IShellService.Stub() {
     private var virtualDisplay: VirtualDisplay? = null
     private val sessionDisplays = mutableMapOf<Int, VirtualDisplay>()
     private val sessionReaders = mutableMapOf<Int, ImageReader>()
+    private var sessionHandlerThread: HandlerThread? = null
+    private var sessionHandler: android.os.Handler? = null
     private val uiTreeLock = Any()
     
     private class ShellContextWrapper(base: Context) : ContextWrapper(base) {
@@ -52,6 +54,9 @@ class ShellService() : IShellService.Stub() {
         sessionDisplays.clear()
         sessionReaders.values.forEach { runCatching { it.close() } }
         sessionReaders.clear()
+        sessionHandlerThread?.quitSafely()
+        sessionHandlerThread = null
+        sessionHandler = null
         exitProcess(0)
     }
 
@@ -146,7 +151,18 @@ class ShellService() : IShellService.Stub() {
 
     @Synchronized
     override fun createSessionDisplay(name: String, width: Int, height: Int, dpi: Int): Int {
+        val handler = sessionHandler ?: run {
+            val thread = HandlerThread("SandboxSessionDrain").apply { start() }
+            sessionHandlerThread = thread
+            android.os.Handler(thread.looper).also { sessionHandler = it }
+        }
         val reader = ImageReader.newInstance(width.coerceAtLeast(100), height.coerceAtLeast(100), PixelFormat.RGBA_8888, 2)
+        reader.setOnImageAvailableListener({ r ->
+            try {
+                r.acquireLatestImage()?.close()
+            } catch (_: Throwable) {
+            }
+        }, handler)
         val vd = createDisplayWithFlags(name, width, height, dpi, reader.surface)
         val id = vd?.display?.displayId ?: -1
         if (id >= 0) {
@@ -305,22 +321,45 @@ class ShellService() : IShellService.Stub() {
         }
     }
 
+    private fun readStreamBounded(stream: java.io.InputStream, maxBytes: Int): Pair<String, Boolean> {
+        val out = ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+        var truncated = false
+        stream.use { input ->
+            while (true) {
+                val read = input.read(chunk)
+                if (read <= 0) break
+                val remaining = maxBytes - out.size()
+                if (remaining > 0) {
+                    val toWrite = minOf(read, remaining)
+                    out.write(chunk, 0, toWrite)
+                    if (read > toWrite) {
+                        truncated = true
+                    }
+                } else {
+                    truncated = true
+                }
+            }
+        }
+        val text = out.toString(Charsets.UTF_8.name())
+        return (if (truncated) "$text\n...[truncated]" else text) to truncated
+    }
+
     override fun exec(command: String): String {
-            virtualDisplay?.display?.let { wakeDisplayIfNeeded(it.displayId) }
         val json = JSONObject()
         try {
             val process = ProcessBuilder("sh", "-c", command)
                 .redirectErrorStream(false)
                 .start()
 
-            val stdoutBuf = ByteArrayOutputStream()
-            val stderrBuf = ByteArrayOutputStream()
+            var stdoutText = ""
+            var stderrText = ""
 
             val stdoutThread = Thread {
-                process.inputStream.use { it.copyTo(stdoutBuf) }
+                stdoutText = readStreamBounded(process.inputStream, MAX_EXEC_OUTPUT_BYTES).first
             }
             val stderrThread = Thread {
-                process.errorStream.use { it.copyTo(stderrBuf) }
+                stderrText = readStreamBounded(process.errorStream, MAX_EXEC_OUTPUT_BYTES).first
             }
             stdoutThread.start()
             stderrThread.start()
@@ -331,7 +370,7 @@ class ShellService() : IShellService.Stub() {
                 stdoutThread.join(500)
                 stderrThread.join(500)
                 json.put("exitCode", -1)
-                json.put("stdout", stdoutBuf.toString(Charsets.UTF_8.name()))
+                json.put("stdout", stdoutText)
                 json.put("stderr", "Command timed out after 15s")
                 return json.toString()
             }
@@ -340,8 +379,8 @@ class ShellService() : IShellService.Stub() {
             stderrThread.join(2000)
 
             json.put("exitCode", process.exitValue())
-            json.put("stdout", stdoutBuf.toString(Charsets.UTF_8.name()))
-            json.put("stderr", stderrBuf.toString(Charsets.UTF_8.name()))
+            json.put("stdout", stdoutText)
+            json.put("stderr", stderrText)
         } catch (t: Throwable) {
             json.put("exitCode", -1)
             json.put("stdout", "")
@@ -354,11 +393,9 @@ class ShellService() : IShellService.Stub() {
         return try {
             val file = File(path)
             if (!file.exists() || !file.canRead()) return ""
-            val bytes = file.readBytes()
-            if (maxBytes > 0 && bytes.size > maxBytes) {
-                String(bytes, 0, maxBytes, Charsets.UTF_8)
-            } else {
-                String(bytes, Charsets.UTF_8)
+            val limit = if (maxBytes > 0) maxBytes else MAX_EXEC_OUTPUT_BYTES
+            java.io.FileInputStream(file).use { input ->
+                readStreamBounded(input, limit).first
             }
         } catch (_: Throwable) {
             ""
@@ -410,15 +447,29 @@ class ShellService() : IShellService.Stub() {
             event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
             val setDisplayId = event.javaClass.getMethod("setDisplayId", Int::class.javaPrimitiveType)
             setDisplayId.invoke(event, displayId)
-            val imClass = Class.forName("android.hardware.input.InputManager")
-            val im = imClass.getMethod("getInstance").invoke(null)
-            val injectMethod = imClass.getMethod(
-                "injectInputEvent",
-                android.view.InputEvent::class.java,
-                Int::class.javaPrimitiveType,
+
+            val candidateClasses = listOf(
+                "android.hardware.input.InputManagerGlobal",
+                "android.hardware.input.InputManager"
             )
-            val result = injectMethod.invoke(im, event, 0)
-            (result as? Boolean) ?: false
+            for (className in candidateClasses) {
+                try {
+                    val imClass = Class.forName(className)
+                    val im = imClass.getMethod("getInstance").invoke(null) ?: continue
+                    val injectMethod = imClass.getMethod(
+                        "injectInputEvent",
+                        android.view.InputEvent::class.java,
+                        Int::class.javaPrimitiveType,
+                    )
+                    val result = injectMethod.invoke(im, event, 0)
+                    if (result is Boolean) {
+                        return result
+                    }
+                } catch (_: Throwable) {
+                    // Try next fallback class (Android 14+ uses InputManagerGlobal)
+                }
+            }
+            false
         } catch (t: Throwable) {
             android.util.Log.w("ShellService", "injectMotionEvent failed for displayId=$displayId", t)
             false
@@ -429,5 +480,6 @@ class ShellService() : IShellService.Stub() {
 
     companion object {
         private const val MAX_UI_NODES = 400
+        private const val MAX_EXEC_OUTPUT_BYTES = 256 * 1024
     }
 }

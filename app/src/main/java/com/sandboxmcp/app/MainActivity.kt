@@ -3,6 +3,7 @@ package com.sandboxmcp.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -11,6 +12,7 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -129,20 +131,34 @@ class MainActivity : AppCompatActivity() {
         binding.etRelayUrl.setText(AppConfig.getRelayBaseUrl(this))
 
         binding.btnSaveRelay.setOnClickListener {
-            AppConfig.setRelayBaseUrl(this, binding.etRelayUrl.text?.toString().orEmpty())
-            updateCommandText()
-            SandboxService.reconnectRelay(this)
-            Toast.makeText(this, "URL relais enregistrée", Toast.LENGTH_SHORT).show()
+            val rawUrl = binding.etRelayUrl.text?.toString().orEmpty()
+            AppConfig.setRelayBaseUrl(this, rawUrl)
+                .onSuccess { normalized ->
+                    binding.etRelayUrl.setText(normalized)
+                    updateCommandText()
+                    SandboxService.reconnectRelay(this)
+                    val msg = if (normalized.isEmpty()) {
+                        "Relais désactivé (local uniquement)"
+                    } else {
+                        "URL relais enregistrée"
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                }
+                .onFailure {
+                    Toast.makeText(
+                        this,
+                        "URL invalide : utilise https://... (ou vide pour désactiver)",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
         }
 
         binding.btnCopyPublicUrl.setOnClickListener {
-            val publicUrl = AppConfig.getPublicMcpUrl(this)
-            if (publicUrl.isBlank()) {
+            val cmd = AppConfig.getPublicClaudeCodeCommand(this)
+            if (cmd.isBlank()) {
                 Toast.makeText(this, "Configure d'abord l'URL du relais", Toast.LENGTH_SHORT).show()
             } else {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("Online MCP URL", publicUrl))
-                Toast.makeText(this, "URL MCP en ligne copiée !", Toast.LENGTH_SHORT).show()
+                copySensitiveText("Online MCP Command", cmd, "Commande MCP en ligne copiée !")
             }
         }
 
@@ -161,9 +177,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnCopyCommand.setOnClickListener {
             val cmd = AppConfig.getClaudeCodeCommand(this)
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("Claude Code MCP Command", cmd))
-            Toast.makeText(this, "Commande copiée !", Toast.LENGTH_SHORT).show()
+            copySensitiveText("Claude Code MCP Command", cmd, "Commande copiée !")
         }
 
         binding.btnRegenToken.setOnClickListener {
@@ -635,10 +649,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun copySensitiveText(label: String, text: String, toastMessage: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = ClipData.newPlainText(label, text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        cm.setPrimaryClip(clip)
+        Toast.makeText(this, toastMessage, Toast.LENGTH_SHORT).show()
+    }
+
     private fun updateCommandText() {
         binding.tvClaudeCommand.text = AppConfig.getClaudeCodeCommand(this)
-        binding.tvPublicMcpUrl.text = AppConfig.getPublicMcpUrl(this).ifBlank {
-            "Colle l'URL du relais ci-dessus pour obtenir ton URL MCP en ligne."
+        val publicUrl = AppConfig.getPublicMcpUrl(this)
+        binding.tvPublicMcpUrl.text = if (publicUrl.isNotBlank()) {
+            "$publicUrl\nHeader: Authorization: Bearer <TOKEN>"
+        } else {
+            "Colle l'URL HTTPS de ton relais Cloudflare Worker ci-dessus pour activer MCP en ligne."
         }
     }
 

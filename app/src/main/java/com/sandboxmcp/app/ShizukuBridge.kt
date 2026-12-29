@@ -2,14 +2,18 @@ package com.sandboxmcp.app
 
 import android.content.ComponentName
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.IBinder
+import android.os.PersistableBundle
 import android.util.Base64
 import android.view.Surface
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +25,7 @@ import kotlinx.serialization.Serializable
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import java.io.ByteArrayOutputStream
+import java.util.UUID
 
 @Serializable
 data class CommandResult(
@@ -56,7 +61,6 @@ data class ShizukuStatus(
 object ShizukuBridge {
     private val clipboardLock = Mutex()
     private const val REQUEST_CODE_SHIZUKU = 1001
-    private const val SCREENSHOT_PATH = "/data/local/tmp/sandbox_screen.png"
     private const val CHUNK_SIZE = 192 * 1024 // 192 KB raw bytes -> safe under Binder 1 MB limit
     private const val PROFILE_NAME = "SandboxMCP"
 
@@ -162,10 +166,32 @@ object ShizukuBridge {
     }
 
     suspend fun releaseSessionDisplay(displayId: Int) = withContext(Dispatchers.IO) {
-        val svc = shellService ?: return@withContext
+        releaseSessionDisplaySync(displayId)
+    }
+
+    fun releaseSessionDisplaySync(displayId: Int) {
+        val svc = shellService ?: return
         try {
             svc.releaseSessionDisplay(displayId)
         } catch (_: Throwable) {
+        }
+    }
+
+    suspend fun getFileSize(path: String): Long = withContext(Dispatchers.IO) {
+        val svc = shellService ?: return@withContext -1L
+        try {
+            svc.getFileSize(path)
+        } catch (_: Throwable) {
+            -1L
+        }
+    }
+
+    suspend fun readFileBase64Chunk(path: String, offset: Long, length: Int): String = withContext(Dispatchers.IO) {
+        val svc = shellService ?: return@withContext ""
+        try {
+            svc.readFileBase64Chunk(path, offset, length)
+        } catch (_: Throwable) {
+            ""
         }
     }
 
@@ -491,26 +517,53 @@ object ShizukuBridge {
         val textToType = if (hasNonAscii) {
             val ctx = appContext
             clipboardLock.withLock {
-            val copied = if (ctx != null) {
-                try {
-                    withContext(Dispatchers.Main) {
-                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        if (cm != null) {
-                            cm.setPrimaryClip(ClipData.newPlainText("sandbox-mcp", text))
-                            true
-                        } else {
-                            false
+                var previousClip: ClipData? = null
+                val copied = if (ctx != null) {
+                    try {
+                        withContext(Dispatchers.Main) {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            if (cm != null) {
+                                previousClip = runCatching { cm.primaryClip }.getOrNull()
+                                val tempClip = ClipData.newPlainText("sandbox-mcp", text)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    tempClip.description.extras = PersistableBundle().apply {
+                                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                    }
+                                }
+                                cm.setPrimaryClip(tempClip)
+                                true
+                            } else {
+                                false
+                            }
                         }
+                    } catch (_: Throwable) {
+                        false
                     }
-                } catch (_: Throwable) {
+                } else {
                     false
                 }
-            } else {
-                false
-            }
-            if (copied) {
-                return exec("input -d $displayId keyevent 279").also { delay(120) }
-            }
+                if (copied && ctx != null) {
+                    try {
+                        val pasteResult = exec("input -d $displayId keyevent 279")
+                        delay(120)
+                        return pasteResult
+                    } finally {
+                        withContext(NonCancellable + Dispatchers.Main) {
+                            try {
+                                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                if (cm != null) {
+                                    val restore = previousClip
+                                    if (restore != null) {
+                                        cm.setPrimaryClip(restore)
+                                    } else {
+                                        cm.clearPrimaryClip()
+                                    }
+                                }
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                }
             }
             java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD)
                 .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
@@ -539,19 +592,8 @@ object ShizukuBridge {
     }
 
     suspend fun pressKey(key: String, displayId: Int): CommandResult {
-        val keyCode = when (key.lowercase()) {
-            "home" -> "3"
-            "back" -> "4"
-            "enter" -> "66"
-            "tab" -> "61"
-            "del", "backspace" -> "67"
-            "menu" -> "82"
-            "recents", "app_switch" -> "187"
-            "power" -> "26"
-            "volume_up" -> "24"
-            "volume_down" -> "25"
-            else -> key
-        }
+        val keyCode = SecurityValidators.validateKeyInput(key)
+            ?: return CommandResult(-1, "", "Touche invalide: $key")
         return exec("input -d $displayId keyevent ${shellQuote(keyCode)}")
     }
 
@@ -574,36 +616,42 @@ object ShizukuBridge {
     }
 
     suspend fun captureScreenshot(displayId: Int): ScreenshotResult? {
-        // First try ImageReader on our VirtualDisplay (fresh frame, JPEG compressed)
-        SandboxDisplayManager.captureFreshJpegBase64()?.let { (b64, w, h) ->
-            return ScreenshotResult(b64, "image/jpeg", w, h)
+        // Only use ImageReader when capturing the primary sandbox virtual display.
+        if (displayId == SandboxDisplayManager.displayId.value) {
+            SandboxDisplayManager.captureFreshJpegBase64()?.let { (b64, w, h) ->
+                return ScreenshotResult(b64, "image/jpeg", w, h)
+            }
         }
 
-        // Fallback to privileged screencap via Shizuku
-        val cap = exec("screencap -d $displayId -p $SCREENSHOT_PATH")
-        if (cap.exitCode != 0) return null
+        // Fallback (and secondary session displays): privileged screencap to a unique temp path.
+        val shotPath = "/data/local/tmp/sandbox_screen_${displayId}_${UUID.randomUUID().toString().take(8)}.png"
+        val qShotPath = shellQuote(shotPath)
+        try {
+            val cap = exec("screencap -d $displayId -p $qShotPath")
+            if (cap.exitCode != 0) return null
 
-        val b64 = withContext(Dispatchers.IO) {
-            val svc = shellService ?: return@withContext null
-            val totalSize = svc.getFileSize(SCREENSHOT_PATH)
-            if (totalSize <= 0 || totalSize > 6L * 1024 * 1024) return@withContext null
+            val b64 = withContext(Dispatchers.IO) {
+                val svc = shellService ?: return@withContext null
+                val totalSize = svc.getFileSize(shotPath)
+                if (totalSize <= 0 || totalSize > 6L * 1024 * 1024) return@withContext null
 
-            val out = ByteArrayOutputStream(totalSize.toInt())
-            var offset = 0L
-            while (offset < totalSize) {
-                val chunkB64 = svc.readFileBase64Chunk(SCREENSHOT_PATH, offset, CHUNK_SIZE)
-                if (chunkB64.isBlank()) break
-                val decoded = Base64.decode(chunkB64, Base64.NO_WRAP)
-                out.write(decoded)
-                offset += decoded.size
-            }
-            if (out.size() == 0) null else Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-        } ?: return null
+                val out = ByteArrayOutputStream(totalSize.toInt())
+                var offset = 0L
+                while (offset < totalSize) {
+                    val chunkB64 = svc.readFileBase64Chunk(shotPath, offset, CHUNK_SIZE)
+                    if (chunkB64.isBlank()) break
+                    val decoded = Base64.decode(chunkB64, Base64.NO_WRAP)
+                    out.write(decoded)
+                    offset += decoded.size
+                }
+                if (out.size() == 0) null else Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            } ?: return null
 
-        return ScreenshotResult(b64, "image/png", 0, 0)
+            return ScreenshotResult(b64, "image/png", 0, 0)
+        } finally {
+            exec("rm -f $qShotPath")
+        }
     }
 
-    private fun shellQuote(value: String): String {
-        return "'" + value.replace("'", "'\\''") + "'"
-    }
+    private fun shellQuote(value: String): String = SecurityValidators.shellQuote(value)
 }

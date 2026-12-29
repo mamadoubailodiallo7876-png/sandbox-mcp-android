@@ -7,7 +7,6 @@ import java.security.SecureRandom
 
 object AppConfig {
     private const val PREFS_NAME = "sandbox_mcp_prefs"
-    private const val KEY_TOKEN = "mcp_token"
     private const val KEY_PORT = "mcp_port"
     private const val KEY_WIDTH = "display_width"
     private const val KEY_HEIGHT = "display_height"
@@ -23,23 +22,24 @@ object AppConfig {
     const val DEFAULT_WIDTH = 540
     const val DEFAULT_HEIGHT = 1280
     const val DEFAULT_DPI = 210
-    const val DEFAULT_RELAY_URL = "https://sandbox-mcp-android.ibnmansourdiallo.workers.dev"
+    const val DEFAULT_RELAY_URL = ""
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    @Synchronized
     fun getToken(context: Context): String {
-        val p = prefs(context)
-        val existing = p.getString(KEY_TOKEN, null)
+        val existing = SecureTokenStore.loadToken(prefs(context))
         if (!existing.isNullOrBlank()) return existing
         return regenerateToken(context)
     }
 
+    @Synchronized
     fun regenerateToken(context: Context): String {
-        val bytes = ByteArray(16)
+        val bytes = ByteArray(32)
         SecureRandom().nextBytes(bytes)
         val token = bytes.joinToString("") { "%02x".format(it) }
-        prefs(context).edit().putString(KEY_TOKEN, token).apply()
+        SecureTokenStore.saveToken(prefs(context), token)
         return token
     }
 
@@ -113,17 +113,29 @@ object AppConfig {
         prefs(context).edit().putBoolean(KEY_NATIVE_LAUNCH_MODE, enabled).apply()
     }
 
-    fun getRelayBaseUrl(context: Context): String =
-        prefs(context).getString(KEY_RELAY_URL, DEFAULT_RELAY_URL)?.trim().takeUnless { it.isNullOrBlank() } ?: DEFAULT_RELAY_URL
+    fun getRelayBaseUrl(context: Context): String {
+        val stored = prefs(context).getString(KEY_RELAY_URL, DEFAULT_RELAY_URL)?.trim().orEmpty()
+        if (stored.isEmpty()) return ""
+        return SecurityValidators.validateRelayBaseUrl(stored).getOrDefault("")
+    }
 
-fun setRelayBaseUrl(context: Context, url: String) {
-    val normalized = url.trim().trimEnd('/')
-    prefs(context).edit().putString(KEY_RELAY_URL, normalized).apply()
-}
+    fun setRelayBaseUrl(context: Context, url: String): Result<String> {
+        val validated = SecurityValidators.validateRelayBaseUrl(url)
+        validated.onSuccess { normalized ->
+            prefs(context).edit().putString(KEY_RELAY_URL, normalized).apply()
+        }
+        return validated
+    }
 
-fun getPublicMcpUrl(context: Context): String {
-    val base = getRelayBaseUrl(context)
-    if (base.isBlank()) return ""
-    return "$base/mcp/${getToken(context)}"
-}
+    fun getPublicMcpUrl(context: Context): String {
+        val base = getRelayBaseUrl(context)
+        if (base.isBlank()) return ""
+        return "$base/mcp"
+    }
+
+    fun getPublicClaudeCodeCommand(context: Context): String {
+        val publicUrl = getPublicMcpUrl(context)
+        if (publicUrl.isBlank()) return ""
+        return "claude mcp add --transport http sandbox-mcp-online $publicUrl --header \"Authorization: Bearer ${getToken(context)}\""
+    }
 }

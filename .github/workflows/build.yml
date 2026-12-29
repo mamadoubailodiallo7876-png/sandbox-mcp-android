@@ -4,6 +4,8 @@ on:
   push:
     branches: ["main"]
     tags: ["v*"]
+  pull_request:
+    branches: ["main"]
   workflow_dispatch:
 
 permissions:
@@ -23,6 +25,11 @@ jobs:
           java-version: "17"
           distribution: "temurin"
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Accept Android SDK licenses & install API 34
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -31,48 +38,81 @@ jobs:
           fi
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
-          mkdir -p "$HOME/.android"
-          python3 -c 'import base64,os;open(os.path.expanduser("~/.android/debug.keystore"),"wb").write(base64.b64decode("""
-          /u3+7QAAAAIAAAABAAAAAQAPYW5kcm9pZGRlYnVna2V5AAABorjaX2YAAAB9MHsw
-          DAYKKwYBBAEqAhEBAQRr7pdgg00YOcz8FO4M9TLO8BOsJ/3nE0mxl4SiwvGlqXSI
-          1ghBgBFQyaqYGJT/AUkMhUdzj4TDjqJLPkOBp7NeXwdPMJf8JI2iLOOAgmWi3TXE
-          SspSIVMt03Scg55nZCZbkCdh+9swjkOrMSUAAAABAAVYLjUwOQAAAYowggGGMIIB
-          LaADAgECAggnl7d83AYokzAKBggqhkjOPQQDAjA3MQswCQYDVQQGEwJVUzEQMA4G
-          A1UEChMHQW5kcm9pZDEWMBQGA1UEAxMNQW5kcm9pZCBEZWJ1ZzAgFw0yNjEyMjcx
-          ODU0MDhaGA8yMDU0MDUxNDE4NTQwOFowNzELMAkGA1UEBhMCVVMxEDAOBgNVBAoT
-          B0FuZHJvaWQxFjAUBgNVBAMTDUFuZHJvaWQgRGVidWcwWTATBgcqhkjOPQIBBggq
-          hkjOPQMBBwNCAAT+K9OvIoR6sHVdn3xfjsOjU4X5Tdp78PahxFEsO/mpuRRWRaIr
-          lGug86Hyja1CKyCd0lZ5UEm5DsfmT8PNxbCHoyEwHzAdBgNVHQ4EFgQUGBLLcF39
-          JJgV/XwwguD1rOzAak0wCgYIKoZIzj0EAwIDRwAwRAIgYXsJmq1JqywoVs9WPp6O
-          HY3n6+IOUshv4fCkJcHqKNcCIAvn5XqfOQwGbBlK0c8LU5aps3R4//26AAhjftFC
-          xzT0TW7FmbyBk3fKk9tXEQWnOprvc2E="""))'
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.8"
 
-      - name: Build Debug APK
+      - name: Run Android Unit Tests
+        run: gradle testDebugUnitTest --no-daemon
+
+      - name: Validate & Test Relay Worker
+        run: |
+          node --check relay/src/index.js
+          node --test relay/test/index.test.mjs
+
+      - name: Check release signing secrets availability
+        id: signing
+        env:
+          HAS_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' && secrets.RELEASE_KEYSTORE_PASSWORD != '' && secrets.RELEASE_KEY_ALIAS != '' && secrets.RELEASE_KEY_PASSWORD != '' && github.event_name != 'pull_request' }}
+        run: echo "release=${HAS_KEYSTORE}" >> "$GITHUB_OUTPUT"
+
+      - name: Decode Release Keystore
+        if: steps.signing.outputs.release == 'true'
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          python3 -c 'import base64,os;open(os.path.join(os.environ["RUNNER_TEMP"],"release.keystore"),"wb").write(base64.b64decode(os.environ["RELEASE_KEYSTORE_BASE64"]))'
+
+      - name: Build Signed Release APK
+        if: steps.signing.outputs.release == 'true'
+        env:
+          RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: gradle assembleRelease --no-daemon
+
+      - name: Verify Release APK & Generate SHA-256
+        if: steps.signing.outputs.release == 'true'
+        run: |
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
+          (cd app/build/outputs/apk/release && sha256sum app-release.apk > app-release.apk.sha256)
+          cat app/build/outputs/apk/release/app-release.apk.sha256
+
+      - name: Clean Up Release Keystore
+        if: always() && steps.signing.outputs.release == 'true'
+        run: rm -f "$RUNNER_TEMP/release.keystore"
+
+      - name: Upload Release APK artifact
+        if: steps.signing.outputs.release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SandboxMCP-release-apk
+          path: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/apk/release/app-release.apk.sha256
+
+      - name: Publish Release APK to GitHub Release
+        if: steps.signing.outputs.release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+          name: SandboxMCP Release APK
+          body: |
+            APK Android release signé automatiquement pour **SandboxMCP** avec empreinte SHA-256 vérifiée (`app-release.apk.sha256`).
+          files: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/apk/release/app-release.apk.sha256
+
+      - name: Build Debug APK (PR / no release secrets configured)
+        if: steps.signing.outputs.release != 'true'
         run: gradle assembleDebug --no-daemon
 
-      - name: Verify APK signing certificate
-        run: |
-          echo "=== Keystore SHA-256 ==="
-          keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | grep -E "SHA256:|Owner:"
-          echo "=== APK SHA-256 ==="
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Upload APK artifact
+      - name: Upload Debug APK artifact
+        if: steps.signing.outputs.release != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: SandboxMCP-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Publish APK to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
-          name: SandboxMCP Debug APK
-          body: |
-            APK Android généré automatiquement pour **SandboxMCP** (Android 11+, Shizuku + écran virtuel caché + serveur MCP local `http://127.0.0.1:8080/mcp` pour Claude Code dans Termux).
-          files: app/build/outputs/apk/debug/app-debug.apk

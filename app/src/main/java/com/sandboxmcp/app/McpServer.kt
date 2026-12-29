@@ -16,7 +16,11 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -34,7 +38,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONObject
+import java.net.InetAddress
+import java.net.URI
+import java.util.concurrent.TimeUnit
 
 /**
  * Local Streamable HTTP MCP server (JSON-RPC 2.0) bound strictly to 127.0.0.1,
@@ -44,8 +54,30 @@ class McpServer(private val context: Context) {
 
     private data class SessionInfo(val id: String, val label: String, val displayId: Int, val createdAtMs: Long, @Volatile var lastUsedMs: Long)
     private val sessions = java.util.concurrent.ConcurrentHashMap<String, SessionInfo>()
+    private val sessionMutex = Mutex()
     private val maxSessions = 4
     private val sessionIdleTimeoutMs = 10 * 60 * 1000L
+
+    private val externalHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val addresses = Dns.SYSTEM.lookup(hostname)
+                if (addresses.isEmpty()) {
+                    throw SecurityException("Impossible de résoudre l'hôte: $hostname")
+                }
+                for (addr in addresses) {
+                    if (!SecurityValidators.isPublicIpAddress(addr)) {
+                        throw SecurityException("Adresse IP non publique interdite pour '$hostname': ${addr.hostAddress}")
+                    }
+                }
+                return addresses
+            }
+        })
+        .build()
 
     private var engine: ApplicationEngine? = null
     private val jsonFormat = Json {
@@ -67,7 +99,11 @@ class McpServer(private val context: Context) {
 
         val id = body["id"]
         val method = body["method"]?.jsonPrimitive?.contentOrNull
-        val params = body["params"]?.jsonObject
+        val params = body["params"] as? JsonObject
+
+        if (id == null && method?.startsWith("notifications/") == true) {
+            return HttpStatusCode.Accepted.value to ""
+        }
 
         val response: JsonObject? = when (method) {
             "initialize" -> buildJsonObject {
@@ -80,7 +116,7 @@ class McpServer(private val context: Context) {
                     }
                     putJsonObject("serverInfo") {
                         put("name", "sandbox-mcp-android")
-                        put("version", "1.4.3")
+                        put("version", BuildConfig.VERSION_NAME)
                     }
                 }
             }
@@ -117,52 +153,69 @@ class McpServer(private val context: Context) {
         if (engine != null) return
 
         val port = AppConfig.getPort(context)
-        engine = embeddedServer(CIO, host = AppConfig.DEFAULT_HOST, port = port) {
-            install(ContentNegotiation) {
-                json(jsonFormat)
-            }
-
-            routing {
-                get("/health") {
-                    call.respond(
-                        HttpStatusCode.OK,
-                        buildJsonObject {
-                            put("status", "ok")
-                            put("displayId", SandboxDisplayManager.displayId.value)
-                            put("shizukuReady", ShizukuBridge.status.value.serviceBound)
-                        }
-                    )
+        try {
+            engine = embeddedServer(CIO, host = AppConfig.DEFAULT_HOST, port = port) {
+                install(ContentNegotiation) {
+                    json(jsonFormat)
                 }
 
-                post("/mcp") {
-                    val expectedToken = AppConfig.getToken(this@McpServer.context)
-                    val authHeader = call.request.headers["Authorization"]
-                    if (authHeader != "Bearer $expectedToken") {
+                routing {
+                    get("/health") {
                         call.respond(
-                            HttpStatusCode.Unauthorized,
+                            HttpStatusCode.OK,
                             buildJsonObject {
-                                put("error", "Unauthorized: missing or invalid Bearer token")
+                                put("status", "ok")
+                                put("displayId", SandboxDisplayManager.displayId.value)
+                                put("shizukuReady", ShizukuBridge.status.value.serviceBound)
                             }
                         )
-                        return@post
                     }
 
-                    val rawBody = call.receiveText()
-                    val (status, responseBody) = handleRawJsonRpc(rawBody)
-                    call.respondText(
-                        text = responseBody,
-                        contentType = ContentType.Application.Json,
-                        status = HttpStatusCode.fromValue(status)
-                    )
-                }
-            }
-        }.start(wait = false)
+                    post("/mcp") {
+                        val expectedToken = AppConfig.getToken(this@McpServer.context)
+                        val authHeader = call.request.headers["Authorization"].orEmpty()
+                        if (!SecurityValidators.constantTimeEquals(authHeader, "Bearer $expectedToken")) {
+                            call.respond(
+                                HttpStatusCode.Unauthorized,
+                                buildJsonObject {
+                                    put("error", "Unauthorized: missing or invalid Bearer token")
+                                }
+                            )
+                            return@post
+                        }
 
-        AppLogs.log("Serveur MCP démarré sur ${AppConfig.getMcpUrl(context)}")
+                        val rawBody = call.receiveText()
+                        val (status, responseBody) = handleRawJsonRpc(rawBody)
+                        if (status == HttpStatusCode.Accepted.value && responseBody.isEmpty()) {
+                            call.respond(HttpStatusCode.Accepted)
+                        } else {
+                            call.respondText(
+                                text = responseBody,
+                                contentType = ContentType.Application.Json,
+                                status = HttpStatusCode.fromValue(status)
+                            )
+                        }
+                    }
+                }
+            }.start(wait = false)
+
+            AppLogs.log("Serveur MCP démarré sur ${AppConfig.getMcpUrl(context)}")
+        } catch (t: Throwable) {
+            engine = null
+            AppLogs.log("Échec démarrage serveur MCP (port $port) : ${t.message ?: t.javaClass.simpleName}")
+        }
     }
 
     fun stop() {
-        engine?.stop(300, 1000)
+        val activeSessions = sessions.values.toList()
+        sessions.clear()
+        for (session in activeSessions) {
+            ShizukuBridge.releaseSessionDisplaySync(session.displayId)
+        }
+        try {
+            engine?.stop(300, 1000)
+        } catch (_: Throwable) {
+        }
         engine = null
         AppLogs.log("Serveur MCP arrêté")
     }
@@ -194,16 +247,16 @@ class McpServer(private val context: Context) {
             putJsonObject("properties") {}
         }, readOnly = true))
 
-        add(toolDef("list_apps", "Liste les applications installées (et indique celles ajoutées au tiroir d'applications).", buildJsonObject {
+        add(toolDef("list_apps", "Liste les applications épinglées dans le tiroir du sandbox.", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
                 putJsonObject("include_system") {
                     put("type", "boolean")
-                    put("description", "Inclure les applications système (défaut: false).")
+                    put("description", "Inclure les applications système épinglées dans le tiroir (défaut: false).")
                 }
                 putJsonObject("drawer_only") {
                     put("type", "boolean")
-                    put("description", "Limiter aux applications ajoutées dans le tiroir (défaut: false).")
+                    put("description", "Conservé pour compatibilité ; seules les applications du tiroir sont retournées (défaut: true).")
                 }
             }
         }, readOnly = true))
@@ -475,12 +528,12 @@ class McpServer(private val context: Context) {
             }
         }, readOnly = false))
 
-        add(toolDef("push_file_from_url", "Télécharge un fichier (audio, image, PDF, etc.) depuis une URL HTTP/HTTPS dans le stockage partagé du téléphone (/sdcard/Download, Music, Documents, Pictures, Movies ou DCIM) et l'indexe pour WhatsApp/Galerie.", buildJsonObject {
+        add(toolDef("push_file_from_url", "Télécharge un fichier (audio, image, PDF, etc.) depuis une URL HTTPS publique dans le stockage isolé du sandbox (Download, Music, Documents, Pictures, Movies ou DCIM) et l'indexe pour WhatsApp/Galerie.", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
                 putJsonObject("url") {
                     put("type", "string")
-                    put("description", "URL HTTP/HTTPS directe du fichier à télécharger (max 25 Mo).")
+                    put("description", "URL HTTPS publique directe du fichier à télécharger (max 25 Mo, adresses locales/privées interdites).")
                 }
                 putJsonObject("filename") {
                     put("type", "string")
@@ -621,23 +674,26 @@ class McpServer(private val context: Context) {
                 "create_session" -> {
                     cleanupExpiredSessions()
                     requireShizuku() ?: return toolError(id, "Shizuku non connecté.")
-                    if (sessions.size >= maxSessions) {
-                        return toolError(id, "Limite atteinte ($maxSessions sessions actives max).")
+                    sessionMutex.withLock {
+                        cleanupExpiredSessions()
+                        if (sessions.size >= maxSessions) {
+                            return toolError(id, "Limite atteinte ($maxSessions sessions actives max).")
+                        }
+                        val label = args["label"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val sid = "s" + java.util.UUID.randomUUID().toString().take(8)
+                        val did = ShizukuBridge.createSessionDisplay("Sandbox-$sid")
+                        if (did < 0) {
+                            return toolError(id, "Impossible de créer l'écran virtuel de session.")
+                        }
+                        val now = System.currentTimeMillis()
+                        sessions[sid] = SessionInfo(sid, label, did, now, now)
+                        textResult(buildJsonObject {
+                            put("session_id", sid)
+                            put("label", label)
+                            put("displayId", did)
+                            put("activeSessions", sessions.size)
+                        }.toString())
                     }
-                    val label = args["label"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    val sid = "s" + java.util.UUID.randomUUID().toString().take(8)
-                    val did = ShizukuBridge.createSessionDisplay("Sandbox-$sid")
-                    if (did < 0) {
-                        return toolError(id, "Impossible de créer l'écran virtuel de session.")
-                    }
-                    val now = System.currentTimeMillis()
-                    sessions[sid] = SessionInfo(sid, label, did, now, now)
-                    textResult(buildJsonObject {
-                        put("session_id", sid)
-                        put("label", label)
-                        put("displayId", did)
-                        put("activeSessions", sessions.size)
-                    }.toString())
                 }
 
                 "close_session" -> {
@@ -693,9 +749,11 @@ class McpServer(private val context: Context) {
                     val (displayId, displayErr) = resolveDisplayId(args)
                     if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val res = ShizukuBridge.launchApp(pkg, displayId)
+                    if (res.exitCode != 0) {
+                        return toolError(id, formatCommandError(res))
+                    }
                     delay(450)
-                    val actualDisplayId = displayId
-                    formatCommandResult(res, "Application '$pkg' lancée en arrière-plan sur displayId=$actualDisplayId")
+                    formatCommandSuccess(res, "Application '$pkg' lancée en arrière-plan sur displayId=$displayId")
                 }
 
                 "stop_app" -> {
@@ -707,7 +765,10 @@ class McpServer(private val context: Context) {
                     }
                     requireShizuku() ?: return toolError(id, "Shizuku non connecté.")
                     val res = ShizukuBridge.stopApp(pkg)
-                    formatCommandResult(res, "Application '$pkg' arrêtée.")
+                    if (res.exitCode != 0) {
+                        return toolError(id, formatCommandError(res))
+                    }
+                    formatCommandSuccess(res, "Application '$pkg' arrêtée.")
                 }
 
                 "get_ui_tree" -> {
@@ -765,18 +826,24 @@ class McpServer(private val context: Context) {
                     val (displayId, displayErr) = resolveDisplayId(args)
                     if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val res = ShizukuBridge.tap(x, y, displayId)
-                    formatCommandResult(res, "Tap effectué à ($x, $y) sur displayId=$displayId")
-            }
+                    if (res.exitCode != 0) {
+                        return toolError(id, formatCommandError(res))
+                    }
+                    formatCommandSuccess(res, "Tap effectué à ($x, $y) sur displayId=$displayId")
+                }
 
-            "long_press" -> {
-                val (displayId, displayErr) = resolveDisplayId(args)
+                "long_press" -> {
+                    val (displayId, displayErr) = resolveDisplayId(args)
                     if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
-                val x = args["x"]?.jsonPrimitive?.intOrNull
-                val y = args["y"]?.jsonPrimitive?.intOrNull
-                if (x == null || y == null) return rpcError(id, -32602, "x et y requis")
-                val durationMs = (args["duration_ms"]?.jsonPrimitive?.intOrNull ?: 800).coerceIn(300, 5000)
-                val res = ShizukuBridge.longPress(x, y, durationMs, displayId)
-                formatCommandResult(res, "Appui long ($durationMs ms) effectué en ($x, $y).")
+                    val x = args["x"]?.jsonPrimitive?.intOrNull
+                    val y = args["y"]?.jsonPrimitive?.intOrNull
+                    if (x == null || y == null) return rpcError(id, -32602, "x et y requis")
+                    val durationMs = (args["duration_ms"]?.jsonPrimitive?.intOrNull ?: 800).coerceIn(300, 5000)
+                    val res = ShizukuBridge.longPress(x, y, durationMs, displayId)
+                    if (res.exitCode != 0) {
+                        return toolError(id, formatCommandError(res))
+                    }
+                    formatCommandSuccess(res, "Appui long ($durationMs ms) effectué en ($x, $y).")
                 }
 
                 "tap_text" -> {
@@ -805,7 +872,10 @@ class McpServer(private val context: Context) {
                         target.optString("contentDesc").ifBlank { target.optString("resourceId", query) }
                     }
                     val res = ShizukuBridge.tap(x, y, displayId)
-                    formatCommandResult(res, "Tap effectué sur '$label' à ($x, $y) sur displayId=$displayId")
+                    if (res.exitCode != 0) {
+                        return toolError(id, formatCommandError(res))
+                    }
+                    formatCommandSuccess(res, "Tap effectué sur '$label' à ($x, $y) sur displayId=$displayId")
                 }
 
                 "wait_for" -> {
@@ -856,7 +926,10 @@ class McpServer(private val context: Context) {
                     val (displayId, displayErr) = resolveDisplayId(args)
                     if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val res = ShizukuBridge.swipe(x1, y1, x2, y2, duration, displayId)
-                    formatCommandResult(res, "Swipe ($x1,$y1) -> ($x2,$y2) effectué.")
+                    if (res.exitCode != 0) {
+                        return toolError(id, formatCommandError(res))
+                    }
+                    formatCommandSuccess(res, "Swipe ($x1,$y1) -> ($x2,$y2) effectué.")
                 }
 
                 "type_text" -> {
@@ -865,16 +938,24 @@ class McpServer(private val context: Context) {
                     val (displayId, displayErr) = resolveDisplayId(args)
                     if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val res = ShizukuBridge.typeText(text, displayId)
-                    formatCommandResult(res, "Texte saisi.")
+                    if (res.exitCode != 0) {
+                        return toolError(id, formatCommandError(res))
+                    }
+                    formatCommandSuccess(res, "Texte saisi.")
                 }
 
                 "press_key" -> {
                     val key = args["key"]?.jsonPrimitive?.contentOrNull
                         ?: return rpcError(id, -32602, "key requis")
+                    val validatedKey = SecurityValidators.validateKeyInput(key)
+                        ?: return toolError(id, "Touche invalide: '$key'.")
                     val (displayId, displayErr) = resolveDisplayId(args)
                     if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
-                    val res = ShizukuBridge.pressKey(key, displayId)
-                    formatCommandResult(res, "Touche '$key' envoyée.")
+                    val res = ShizukuBridge.pressKey(validatedKey, displayId)
+                    if (res.exitCode != 0) {
+                        return toolError(id, formatCommandError(res))
+                    }
+                    formatCommandSuccess(res, "Touche '$key' envoyée.")
                 }
 
                 "get_status" -> {
@@ -1017,10 +1098,8 @@ class McpServer(private val context: Context) {
                 "push_file" -> {
                     requireShizuku() ?: return toolError(id, "Shizuku non connecté.")
                     val rawName = args["filename"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    val safeName = java.io.File(rawName).name.trim()
-                    if (safeName.isEmpty() || safeName.contains("..") || safeName.contains("/") || safeName.contains("\\")) {
-                        return toolError(id, "Paramètre 'filename' invalide.")
-                    }
+                    val safeName = SecurityValidators.sanitizeFilename(rawName)
+                        ?: return toolError(id, "Paramètre 'filename' invalide.")
                     val allowedFolders = setOf("Download", "Music", "Documents", "Pictures", "Movies", "DCIM")
                     val rawFolder = args["folder"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     val safeFolder = if (rawFolder in allowedFolders) rawFolder else "Download"
@@ -1035,9 +1114,11 @@ class McpServer(private val context: Context) {
                         return toolError(id, "Taille du fichier invalide (vide ou > 5 Mo).")
                     }
                     val tmpDir = context.getExternalFilesDir(null) ?: context.externalCacheDir ?: context.cacheDir
-                    val tmp = java.io.File(tmpDir, "push_${System.currentTimeMillis()}_$safeName")
+                    val tmp = java.io.File(tmpDir, "push_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}_$safeName")
                     try {
-                        tmp.writeBytes(bytes)
+                        withContext(Dispatchers.IO) {
+                            tmp.writeBytes(bytes)
+                        }
                         val (ok, destOrErr) = copyTempFileToDest(tmp, safeFolder, safeName, scanMedia)
                         if (!ok) {
                             return toolError(id, destOrErr)
@@ -1049,57 +1130,27 @@ class McpServer(private val context: Context) {
                         }
                         textResult(jsonFormat.encodeToString(out))
                     } finally {
-                        tmp.delete()
+                        withContext(Dispatchers.IO) { tmp.delete() }
                     }
                 }
 
                 "push_file_from_url" -> {
                     requireShizuku() ?: return toolError(id, "Shizuku non connecté.")
                     val rawUrl = args["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    if (!rawUrl.startsWith("https://", ignoreCase = true) && !rawUrl.startsWith("http://", ignoreCase = true)) {
-                        return toolError(id, "Paramètre 'url' invalide (HTTP/HTTPS requis).")
-                    }
                     val rawName = args["filename"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    val safeName = java.io.File(rawName).name.trim()
-                    if (safeName.isEmpty() || safeName.contains("..") || safeName.contains("/") || safeName.contains("\\")) {
-                        return toolError(id, "Paramètre 'filename' invalide.")
-                    }
+                    val safeName = SecurityValidators.sanitizeFilename(rawName)
+                        ?: return toolError(id, "Paramètre 'filename' invalide.")
                     val allowedFolders = setOf("Download", "Music", "Documents", "Pictures", "Movies", "DCIM")
                     val rawFolder = args["folder"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     val safeFolder = if (rawFolder in allowedFolders) rawFolder else "Download"
                     val scanMedia = args["scan_media"]?.jsonPrimitive?.booleanOrNull ?: true
                     val maxBytes = 25L * 1024L * 1024L
                     val tmpDir = context.getExternalFilesDir(null) ?: context.externalCacheDir ?: context.cacheDir
-                    val tmp = java.io.File(tmpDir, "pushurl_${System.currentTimeMillis()}_$safeName")
+                    val tmp = java.io.File(tmpDir, "pushurl_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}_$safeName")
                     try {
-                        var totalBytes = 0L
-                        val conn = (java.net.URL(rawUrl).openConnection() as java.net.HttpURLConnection).apply {
-                            connectTimeout = 15000
-                            readTimeout = 30000
-                            instanceFollowRedirects = true
-                            requestMethod = "GET"
-                        }
-                        try {
-                            val code = conn.responseCode
-                            if (code !in 200..299) {
-                                return toolError(id, "Échec téléchargement HTTP $code.")
-                            }
-                            conn.inputStream.use { input ->
-                                java.io.FileOutputStream(tmp).use { output ->
-                                    val buffer = ByteArray(16 * 1024)
-                                    while (true) {
-                                        val read = input.read(buffer)
-                                        if (read == -1) break
-                                        totalBytes += read
-                                        if (totalBytes > maxBytes) {
-                                            return toolError(id, "Fichier trop volumineux (> 25 Mo).")
-                                        }
-                                        output.write(buffer, 0, read)
-                                    }
-                                }
-                            }
-                        } finally {
-                            conn.disconnect()
+                        val (totalBytes, dlErr) = downloadHttpsFile(rawUrl, tmp, maxBytes)
+                        if (totalBytes == null) {
+                            return toolError(id, dlErr ?: "Erreur téléchargement HTTPS.")
                         }
                         if (totalBytes <= 0L) {
                             return toolError(id, "Fichier téléchargé vide.")
@@ -1117,7 +1168,7 @@ class McpServer(private val context: Context) {
                     } catch (e: Exception) {
                         return toolError(id, "Erreur push_file_from_url: ${e.message}")
                     } finally {
-                        tmp.delete()
+                        withContext(Dispatchers.IO) { tmp.delete() }
                     }
                 }
 
@@ -1139,51 +1190,62 @@ class McpServer(private val context: Context) {
                     val maxBytes = 25L * 1024L * 1024L
                     val tmpDir = context.getExternalFilesDir(null) ?: context.externalCacheDir ?: context.cacheDir
                     val partFile = java.io.File(tmpDir, "chunk_${safeUploadId}.part")
-                    if (!append && partFile.exists()) {
-                        partFile.delete()
+                    val writeRes = withContext(Dispatchers.IO) {
+                        // Purge stale partial uploads older than 1 hour.
+                        val staleCutoff = System.currentTimeMillis() - 60L * 60L * 1000L
+                        tmpDir.listFiles { f -> f.isFile && f.name.startsWith("chunk_") && f.name.endsWith(".part") }
+                            ?.forEach { stale ->
+                                if (stale.lastModified() < staleCutoff && stale.absolutePath != partFile.absolutePath) {
+                                    stale.delete()
+                                }
+                            }
+                        if (!append && partFile.exists()) {
+                            partFile.delete()
+                        }
+                        val newTotal = (if (partFile.exists()) partFile.length() else 0L) + bytes.size
+                        if (newTotal > maxBytes) {
+                            partFile.delete()
+                            return@withContext -1L
+                        }
+                        if (bytes.isNotEmpty()) {
+                            java.io.FileOutputStream(partFile, append).use { it.write(bytes) }
+                        }
+                        if (partFile.exists()) partFile.length() else 0L
                     }
-                    val newTotal = (if (partFile.exists()) partFile.length() else 0L) + bytes.size
-                    if (newTotal > maxBytes) {
-                        partFile.delete()
+                    if (writeRes < 0L) {
                         return toolError(id, "Fichier trop volumineux (> 25 Mo).")
-                    }
-                    if (bytes.isNotEmpty()) {
-                        java.io.FileOutputStream(partFile, append).use { it.write(bytes) }
                     }
                     if (!finalize) {
                         val out = buildJsonObject {
                             put("ok", true)
                             put("upload_id", safeUploadId)
-                            put("bytesReceived", if (partFile.exists()) partFile.length() else 0L)
+                            put("bytesReceived", writeRes)
                             put("finalized", false)
                         }
                         textResult(jsonFormat.encodeToString(out))
                     } else {
                         try {
-                            if (!partFile.exists() || partFile.length() <= 0L) {
+                            if (writeRes <= 0L) {
                                 return toolError(id, "Aucun octet reçu pour upload_id='$safeUploadId'.")
                             }
                             val rawName = args["filename"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                            val safeName = java.io.File(rawName).name.trim()
-                            if (safeName.isEmpty() || safeName.contains("..") || safeName.contains("/") || safeName.contains("\\")) {
-                                return toolError(id, "Paramètre 'filename' requis et invalide lors de finalize=true.")
-                            }
+                            val safeName = SecurityValidators.sanitizeFilename(rawName)
+                                ?: return toolError(id, "Paramètre 'filename' requis et invalide lors de finalize=true.")
                             val allowedFolders = setOf("Download", "Music", "Documents", "Pictures", "Movies", "DCIM")
                             val rawFolder = args["folder"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                             val safeFolder = if (rawFolder in allowedFolders) rawFolder else "Download"
                             val scanMedia = args["scan_media"]?.jsonPrimitive?.booleanOrNull ?: true
-                            val totalBytes = partFile.length()
                             val (ok, destOrErr) = copyTempFileToDest(partFile, safeFolder, safeName, scanMedia)
                             if (!ok) return toolError(id, destOrErr)
                             val out = buildJsonObject {
                                 put("ok", true)
                                 put("path", destOrErr)
-                                put("bytes", totalBytes)
+                                put("bytes", writeRes)
                                 put("finalized", true)
                             }
                             textResult(jsonFormat.encodeToString(out))
                         } finally {
-                            partFile.delete()
+                            withContext(Dispatchers.IO) { partFile.delete() }
                         }
                     }
                 }
@@ -1219,8 +1281,8 @@ class McpServer(private val context: Context) {
                     val seen = mutableSetOf<String>()
                     val items = mutableListOf<JsonObject>()
                     for ((col, whereClause) in collections) {
-                        val wherePart = if (whereClause != null) " --where \"$whereClause\"" else ""
-                        val cmd = "content query --user $uid --uri '$col' --projection _id:_display_name:_size:mime_type:date_modified:relative_path$wherePart --sort 'date_modified DESC'"
+                        val wherePart = if (whereClause != null) " --where ${SecurityValidators.shellQuote(whereClause)}" else ""
+                        val cmd = "content query --user $uid --uri ${SecurityValidators.shellQuote(col)} --projection _id:_display_name:_size:mime_type:date_modified:relative_path$wherePart --sort 'date_modified DESC'"
                         val res = ShizukuBridge.exec(cmd)
                         if (res.exitCode != 0) continue
                         for (line in res.stdout.lineSequence()) {
@@ -1263,12 +1325,13 @@ class McpServer(private val context: Context) {
                         return toolError(id, "Isolation sandbox inactive (sandboxUserId=$uid). Accès refusé hors profil isolé.")
                     }
                     val uri = args["uri"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    if (!uri.startsWith("content://media/external/") || uri.contains("..") || uri.contains("\\") || uri.contains("'") || uri.contains("\"") || Regex("[;&|`$()<>\\s]").containsMatchIn(uri)) {
-                        return toolError(id, "Paramètre 'uri' invalide: doit commencer par content://media/external/ sans traversée de chemin.")
+                    if (!SecurityValidators.validateMediaStoreUri(uri)) {
+                        return toolError(id, "Paramètre 'uri' invalide: URI MediaStore autorisée requise (ex. content://media/external/downloads/123).")
                     }
+                    val qUri = SecurityValidators.shellQuote(uri)
                     val offset = (args["offset"]?.jsonPrimitive?.longOrNull ?: 0L).coerceAtLeast(0L)
                     val length = (args["length"]?.jsonPrimitive?.intOrNull ?: 24576).coerceIn(1, 49152)
-                    val qRes = ShizukuBridge.exec("content query --user $uid --uri '$uri' --projection _size")
+                    val qRes = ShizukuBridge.exec("content query --user $uid --uri $qUri --projection _size")
                     if (qRes.exitCode != 0) {
                         val err = qRes.stderr.ifBlank { qRes.stdout }.trim()
                         return toolError(id, "Erreur content query (user $uid): $err")
@@ -1287,7 +1350,7 @@ class McpServer(private val context: Context) {
                         }
                         textResult(jsonFormat.encodeToString(out))
                     } else {
-                        val readCmd = "content read --user $uid --uri '$uri' | tail -c +${offset + 1} | head -c $length | base64"
+                        val readCmd = "content read --user $uid --uri $qUri | tail -c +${offset + 1} | head -c $length | base64"
                         val rRes = ShizukuBridge.exec(readCmd)
                         if (rRes.exitCode != 0) {
                             val err = rRes.stderr.ifBlank { rRes.stdout }.trim()
@@ -1325,12 +1388,12 @@ class McpServer(private val context: Context) {
                     val pkgRegex = Regex("^[a-zA-Z0-9._]+$")
                     val requestedPkg = args["package_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     val targetPkgs = if (requestedPkg.isNotEmpty()) {
-                        if (!pkgRegex.matches(requestedPkg) || requestedPkg !in pinned) {
+                        if (!pkgRegex.matches(requestedPkg) || requestedPkg.contains("..") || requestedPkg !in pinned) {
                             return toolError(id, "Paquet '$requestedPkg' non autorisé ou absent du tiroir d'applications.")
                         }
                         listOf(requestedPkg)
                     } else {
-                        pinned.filter { pkgRegex.matches(it) }.sorted()
+                        pinned.filter { pkgRegex.matches(it) && !it.contains("..") }.sorted()
                     }
                     val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 40).coerceIn(1, 100)
                     val baseDir = "/storage/emulated/$uid/Android/media"
@@ -1338,7 +1401,8 @@ class McpServer(private val context: Context) {
                         buildJsonArray {}
                     } else {
                         val subCmds = targetPkgs.joinToString("; ") { pkg ->
-                            "[ -d '$baseDir/$pkg' ] && find '$baseDir/$pkg' -type f ! -name '.*' -exec stat -c '%Y|%s|%n' {} + 2>/dev/null"
+                            val qDir = SecurityValidators.shellQuote("$baseDir/$pkg")
+                            "[ -d $qDir ] && find $qDir -type f ! -name '.*' -exec stat -c '%Y|%s|%n' {} + 2>/dev/null"
                         }
                         val cmd = "{ $subCmds; } | sort -t'|' -k1,1nr | head -n $limit"
                         val res = ShizukuBridge.exec(cmd)
@@ -1356,6 +1420,7 @@ class McpServer(private val context: Context) {
                             val rel = filePath.removePrefix(prefix)
                             val pkg = rel.substringBefore('/')
                             if (pkg !in pinned) continue
+                            if (SecurityValidators.validateAppMediaPath(filePath, uid, pinned) == null) continue
                             val fileName = filePath.substringAfterLast('/')
                             arr.add(buildJsonObject {
                                 put("path", filePath)
@@ -1384,34 +1449,33 @@ class McpServer(private val context: Context) {
                         return toolError(id, "Isolation sandbox inactive (sandboxUserId=$uid). Accès refusé hors profil isolé.")
                     }
                     val path = args["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    val basePrefix = "/storage/emulated/$uid/Android/media/"
-                    val hasBadChars = Regex("['\\\\\";|&$`\\n\\r\\u0000-\\u001F\\u007F]").containsMatchIn(path)
-                    if (!path.startsWith(basePrefix) || path.contains("..") || hasBadChars || path.endsWith("/.nomedia") || path == ".nomedia") {
-                        return toolError(id, "Paramètre 'path' invalide: chemin non autorisé ou caractères interdits.")
-                    }
-                    val rel = path.removePrefix(basePrefix)
-                    val slashIdx = rel.indexOf('/')
-                    if (slashIdx <= 0 || slashIdx == rel.length - 1) {
-                        return toolError(id, "Paramètre 'path' invalide: doit pointer vers un fichier dans /storage/emulated/$uid/Android/media/<packageName>/.")
-                    }
-                    val pkg = rel.substring(0, slashIdx)
-                    val pkgRegex = Regex("^[a-zA-Z0-9._]+$")
-                    if (!pkgRegex.matches(pkg) || pkg !in AppConfig.getPinnedApps(context)) {
-                        return toolError(id, "Paquet '$pkg' non autorisé ou absent du tiroir d'applications.")
+                    val pinned = AppConfig.getPinnedApps(context)
+                    val (pkg, validatedPath) = SecurityValidators.validateAppMediaPath(path, uid, pinned)
+                        ?: return toolError(id, "Paramètre 'path' invalide: chemin non autorisé, caché ou caractères interdits.")
+                    val qPath = SecurityValidators.shellQuote(validatedPath)
+                    val canonRes = ShizukuBridge.exec(
+                        "if [ ! -L $qPath ] && [ -f $qPath ]; then (realpath -- $qPath 2>/dev/null || readlink -f -- $qPath); fi"
+                    )
+                    val canonicalPath = canonRes.stdout.lineSequence()
+                        .map { it.trim() }
+                        .firstOrNull { it.isNotEmpty() }
+                        .orEmpty()
+                    if (canonRes.exitCode != 0 ||
+                        canonicalPath.isEmpty() ||
+                        !SecurityValidators.isCanonicalPathUnderPackage(canonicalPath, uid, pkg)
+                    ) {
+                        return toolError(id, "Accès refusé : lien symbolique, fichier inexistant ou chemin hors du dossier média autorisé.")
                     }
                     val offset = (args["offset"]?.jsonPrimitive?.longOrNull ?: 0L).coerceAtLeast(0L)
                     val length = (args["length"]?.jsonPrimitive?.intOrNull ?: 24576).coerceIn(1, 49152)
-                    val sRes = ShizukuBridge.exec("stat -c '%s' '$path'")
-                    if (sRes.exitCode != 0) {
-                        val err = sRes.stderr.ifBlank { sRes.stdout }.trim()
-                        return toolError(id, "Erreur stat (user $uid): $err")
+                    val totalBytes = ShizukuBridge.getFileSize(canonicalPath)
+                    if (totalBytes < 0L) {
+                        return toolError(id, "Impossible de lire la taille du fichier: $validatedPath")
                     }
-                    val totalBytes = sRes.stdout.trim().toLongOrNull()
-                        ?: return toolError(id, "Taille de fichier invalide pour: $path")
                     if (offset >= totalBytes) {
                         val out = buildJsonObject {
                             put("ok", true)
-                            put("path", path)
+                            put("path", validatedPath)
                             put("packageName", pkg)
                             put("totalBytes", totalBytes)
                             put("offset", offset)
@@ -1422,23 +1486,20 @@ class McpServer(private val context: Context) {
                         }
                         textResult(jsonFormat.encodeToString(out))
                     } else {
-                        val readCmd = "tail -c +${offset + 1} '$path' | head -c $length | base64"
-                        val rRes = ShizukuBridge.exec(readCmd)
-                        if (rRes.exitCode != 0) {
-                            val err = rRes.stderr.ifBlank { rRes.stdout }.trim()
-                            return toolError(id, "Erreur lecture média (user $uid): $err")
-                        }
-                        val cleanB64 = rRes.stdout.replace(Regex("\\s+"), "")
+                        val cleanB64 = ShizukuBridge.readFileBase64Chunk(canonicalPath, offset, length)
                         val bytesRead = try {
                             if (cleanB64.isEmpty()) 0 else android.util.Base64.decode(cleanB64, android.util.Base64.DEFAULT).size
                         } catch (_: Exception) {
                             0
                         }
+                        if (bytesRead == 0 && offset < totalBytes) {
+                            return toolError(id, "Erreur lecture média (user $uid) pour: $validatedPath")
+                        }
                         val nextOffset = offset + bytesRead
                         val done = bytesRead < length || nextOffset >= totalBytes
                         val out = buildJsonObject {
                             put("ok", true)
-                            put("path", path)
+                            put("path", validatedPath)
                             put("packageName", pkg)
                             put("totalBytes", totalBytes)
                             put("offset", offset)
@@ -1558,11 +1619,105 @@ class McpServer(private val context: Context) {
         }
     }
 
-    private fun resolveMediaCollection(folder: String, mime: String): String = when {
-        folder == "Music" || mime.startsWith("audio/") -> "content://media/external/audio/media"
-        folder == "Pictures" || mime.startsWith("image/") -> "content://media/external/images/media"
-        mime.startsWith("video/") || folder == "Movies" || folder == "DCIM" -> "content://media/external/video/media"
-        folder == "Download" -> "content://media/external/downloads"
+    private suspend fun downloadHttpsFile(
+        rawUrl: String,
+        dest: java.io.File,
+        maxBytes: Long
+    ): Pair<Long?, String?> = withContext(Dispatchers.IO) {
+        var currentUri: URI = SecurityValidators.validateHttpsExternalUri(rawUrl)
+            .getOrElse { return@withContext null to (it.message ?: "URL invalide.") }
+        var redirects = 0
+        while (redirects <= 5) {
+            val request = Request.Builder()
+                .url(currentUri.toString())
+                .get()
+                .build()
+            var nextRedirect: URI? = null
+            var failureMessage: String? = null
+            var totalBytes: Long? = null
+
+            externalHttpClient.newCall(request).execute().use { response ->
+                val code = response.code
+                if (code in setOf(301, 302, 303, 307, 308)) {
+                    val location = response.header("Location")?.trim().orEmpty()
+                    if (location.isEmpty()) {
+                        failureMessage = "Redirection HTTP $code sans en-tête Location."
+                    } else if (redirects >= 5) {
+                        failureMessage = "Trop de redirections (max 5)."
+                    } else {
+                        val resolved = try {
+                            currentUri.resolve(location).toString()
+                        } catch (e: Exception) {
+                            failureMessage = "URL de redirection invalide: ${e.message}"
+                            null
+                        }
+                        if (resolved != null) {
+                            SecurityValidators.validateHttpsExternalUri(resolved)
+                                .onSuccess { nextRedirect = it }
+                                .onFailure { failureMessage = "Redirection refusée: ${it.message}" }
+                        }
+                    }
+                    return@use
+                }
+                if (!response.isSuccessful) {
+                    failureMessage = "Échec téléchargement HTTP $code."
+                    return@use
+                }
+                val body = response.body
+                if (body == null) {
+                    failureMessage = "Réponse vide."
+                    return@use
+                }
+                val declaredLen = body.contentLength()
+                if (declaredLen > maxBytes) {
+                    failureMessage = "Fichier trop volumineux (> 25 Mo)."
+                    return@use
+                }
+                var downloaded = 0L
+                body.byteStream().use { input ->
+                    java.io.FileOutputStream(dest).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            downloaded += read
+                            if (downloaded > maxBytes) {
+                                failureMessage = "Fichier trop volumineux (> 25 Mo)."
+                                break
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
+                if (failureMessage == null) {
+                    totalBytes = downloaded
+                }
+            }
+
+            if (nextRedirect != null) {
+                currentUri = nextRedirect!!
+                redirects++
+                continue
+            }
+            if (failureMessage != null) {
+                return@withContext null to failureMessage
+            }
+            return@withContext totalBytes to null
+        }
+        null to "Trop de redirections (max 5)."
+    }
+
+    private fun resolveMediaCollection(folder: String, mime: String): String = when (folder) {
+        "Download" -> "content://media/external/downloads"
+        "Documents" -> "content://media/external/file"
+        "Music" -> "content://media/external/audio/media"
+        "Pictures" -> "content://media/external/images/media"
+        "Movies" -> "content://media/external/video/media"
+        "DCIM" -> if (mime.startsWith("video/")) {
+            "content://media/external/video/media"
+        } else {
+            "content://media/external/images/media"
+        }
         else -> "content://media/external/file"
     }
 
@@ -1570,62 +1725,62 @@ class McpServer(private val context: Context) {
         tmp: java.io.File,
         safeFolder: String,
         safeName: String,
-        scanMedia: Boolean
+        @Suppress("UNUSED_PARAMETER") scanMedia: Boolean
     ): Pair<Boolean, String> {
-        val (destDir, targetUser) = resolvePushDest(safeFolder)
+        val (destDir, targetUserOrErr) = resolvePushDest(safeFolder)
+        if (destDir == null) {
+            return false to targetUserOrErr
+        }
+        val targetUser = targetUserOrErr.toInt()
         val dest = "$destDir/$safeName"
-        val escTmp = tmp.absolutePath.replace("'", "'\\''")
-        if (targetUser != null) {
-            val mime = guessMimeType(safeName)
-            val collection = resolveMediaCollection(safeFolder, mime)
-            val escName = safeName.replace("'", "'\\''")
-            val escNameSql = safeName.replace("'", "''")
-            val escRel = "$safeFolder/"
-            val insertCmd = "content insert --user $targetUser --uri '$collection' " +
-                "--bind '_display_name:s:$escName' " +
-                "--bind 'relative_path:s:$escRel' " +
-                "--bind 'mime_type:s:$mime'"
-            val insRes = ShizukuBridge.exec(insertCmd)
-            if (insRes.exitCode != 0) {
-                val err = insRes.stderr.ifBlank { insRes.stdout }.trim()
-                return false to "Erreur MediaStore insert (user $targetUser, code ${insRes.exitCode}): $err"
-            }
-            val qCmd = "content query --user $targetUser --uri '$collection' --projection _id " +
-                "--where \"_display_name='$escNameSql'\" --sort '_id DESC'"
-            val qRes = ShizukuBridge.exec(qCmd)
-            val rowId = Regex("_id=(\\d+)").find(qRes.stdout)?.groupValues?.getOrNull(1)
-            if (rowId.isNullOrBlank()) {
-                return false to "Entrée MediaStore introuvable après insert (user $targetUser): ${qRes.stdout.ifBlank { qRes.stderr }.trim()}"
-            }
-            val rowUri = "$collection/$rowId"
-            val wRes = ShizukuBridge.exec("content write --user $targetUser --uri '$rowUri' < '$escTmp'")
-            if (wRes.exitCode != 0) {
-                val err = wRes.stderr.ifBlank { wRes.stdout }.trim()
-                return false to "Erreur content write (user $targetUser, code ${wRes.exitCode}): $err"
-            }
-            return true to "$dest ($rowUri)"
+        val mime = guessMimeType(safeName)
+        val collection = resolveMediaCollection(safeFolder, mime)
+        val whereSql = "_display_name='${safeName.replace("'", "''")}'"
+        val insertCmd = "content insert --user $targetUser --uri ${SecurityValidators.shellQuote(collection)} " +
+            "--bind ${SecurityValidators.shellQuote("_display_name:s:$safeName")} " +
+            "--bind ${SecurityValidators.shellQuote("relative_path:s:$safeFolder/")} " +
+            "--bind ${SecurityValidators.shellQuote("mime_type:s:$mime")}"
+        val insRes = ShizukuBridge.exec(insertCmd)
+        if (insRes.exitCode != 0) {
+            val err = insRes.stderr.ifBlank { insRes.stdout }.trim()
+            return false to "Erreur MediaStore insert (user $targetUser, code ${insRes.exitCode}): $err"
         }
-        val escDir = destDir.replace("'", "'\\''")
-        val escDest = dest.replace("'", "'\\''")
-        val cpRes = ShizukuBridge.exec("mkdir -p '$escDir' && cp '$escTmp' '$escDest' && chmod 644 '$escDest'")
-        if (cpRes.exitCode != 0) {
-            return false to "Erreur copie (${cpRes.exitCode}): ${cpRes.stderr.ifBlank { cpRes.stdout }.trim()}"
+        val qCmd = "content query --user $targetUser --uri ${SecurityValidators.shellQuote(collection)} --projection _id " +
+            "--where ${SecurityValidators.shellQuote(whereSql)} --sort '_id DESC'"
+        val qRes = ShizukuBridge.exec(qCmd)
+        val rowId = Regex("_id=(\\d+)").find(qRes.stdout)?.groupValues?.getOrNull(1)
+        if (rowId.isNullOrBlank()) {
+            return false to "Entrée MediaStore introuvable après insert (user $targetUser): ${qRes.stdout.ifBlank { qRes.stderr }.trim()}"
         }
-        if (scanMedia) {
-            ShizukuBridge.exec("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$escDest'")
+        val rowUri = "$collection/$rowId"
+        val wRes = ShizukuBridge.exec(
+            "content write --user $targetUser --uri ${SecurityValidators.shellQuote(rowUri)} < ${SecurityValidators.shellQuote(tmp.absolutePath)}"
+        )
+        if (wRes.exitCode != 0) {
+            ShizukuBridge.exec("content delete --user $targetUser --uri ${SecurityValidators.shellQuote(rowUri)}")
+            val err = wRes.stderr.ifBlank { wRes.stdout }.trim()
+            return false to "Erreur content write (user $targetUser, code ${wRes.exitCode}): $err"
         }
-        return true to dest
+        return true to "$dest ($rowUri)"
     }
 
-    private fun resolvePushDest(folder: String): Pair<String, Int?> { val isolated = AppConfig.isIsolationEnabled(context); val uid = AppConfig.getSandboxUserId(context); return if (isolated && uid > 0) "/storage/emulated/$uid/$folder" to uid else "/sdcard/$folder" to null }
-    
-    private fun formatCommandResult(res: CommandResult, successMessage: String): JsonArray {
-        val text = if (res.exitCode == 0) {
-            if (res.stdout.isNotBlank()) "$successMessage\n${res.stdout.trim()}" else successMessage
+    private fun resolvePushDest(folder: String): Pair<String?, String> {
+        val isolated = AppConfig.isIsolationEnabled(context)
+        val uid = AppConfig.getSandboxUserId(context)
+        return if (isolated && uid > 0) {
+            "/storage/emulated/$uid/$folder" to uid.toString()
         } else {
-            "Erreur (code ${res.exitCode}): ${res.stderr.ifBlank { res.stdout }.trim()}"
+            null to "Isolation sandbox inactive (sandboxUserId=$uid). Accès refusé hors profil isolé."
         }
+    }
+
+    private fun formatCommandSuccess(res: CommandResult, successMessage: String): JsonArray {
+        val text = if (res.stdout.isNotBlank()) "$successMessage\n${res.stdout.trim()}" else successMessage
         return textResult(text)
+    }
+
+    private fun formatCommandError(res: CommandResult): String {
+        return "Erreur (code ${res.exitCode}): ${res.stderr.ifBlank { res.stdout }.trim()}"
     }
 
     private fun toolDef(name: String, description: String, inputSchema: JsonObject, readOnly: Boolean = false): JsonObject =

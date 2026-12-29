@@ -33,6 +33,7 @@ object SandboxDisplayManager {
     private var imageReader: ImageReader? = null
     private var handlerThread: HandlerThread? = null
     private val latestBitmapRef = AtomicReference<Bitmap?>(null)
+    private val bitmapLock = Any()
 
     @Volatile
     private var isPrivilegedDisplay: Boolean = false
@@ -111,9 +112,11 @@ object SandboxDisplayManager {
                     cropped
                 }
 
-                val previous = latestBitmapRef.getAndSet(finalBitmap)
-                if (previous != null && previous !== finalBitmap && !previous.isRecycled) {
-                    previous.recycle()
+                synchronized(bitmapLock) {
+                    val previous = latestBitmapRef.getAndSet(finalBitmap)
+                    if (previous != null && previous !== finalBitmap && !previous.isRecycled) {
+                        previous.recycle()
+                    }
                 }
                 lastCopyTimeMs = now
                 captureRequested = false
@@ -208,9 +211,11 @@ object SandboxDisplayManager {
         handlerThread?.quitSafely()
         handlerThread = null
 
-        val prev = latestBitmapRef.getAndSet(null)
-        if (prev != null && !prev.isRecycled) {
-            prev.recycle()
+        synchronized(bitmapLock) {
+            val prev = latestBitmapRef.getAndSet(null)
+            if (prev != null && !prev.isRecycled) {
+                prev.recycle()
+            }
         }
         frameVersion.set(0L)
 
@@ -225,9 +230,11 @@ object SandboxDisplayManager {
     }
 
     fun clearLatestFrame() {
-        val prev = latestBitmapRef.getAndSet(null)
-        if (prev != null && !prev.isRecycled) {
-            prev.recycle()
+        synchronized(bitmapLock) {
+            val prev = latestBitmapRef.getAndSet(null)
+            if (prev != null && !prev.isRecycled) {
+                prev.recycle()
+            }
         }
         lastCopyTimeMs = 0L
         captureRequested = true
@@ -235,12 +242,14 @@ object SandboxDisplayManager {
     }
 
     fun getLatestBitmapCopy(): Bitmap? {
-        val bmp = latestBitmapRef.get() ?: return null
-        if (bmp.isRecycled) return null
-        return try {
-            bmp.copy(Bitmap.Config.ARGB_8888, false)
-        } catch (_: Throwable) {
-            null
+        synchronized(bitmapLock) {
+            val bmp = latestBitmapRef.get() ?: return null
+            if (bmp.isRecycled) return null
+            return try {
+                bmp.copy(Bitmap.Config.ARGB_8888, false)
+            } catch (_: Throwable) {
+                null
+            }
         }
     }
 
