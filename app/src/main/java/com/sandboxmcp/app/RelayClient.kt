@@ -42,7 +42,7 @@ class RelayClient(
     fun start() {
         val baseUrl = AppConfig.getRelayBaseUrl(context)
         if (baseUrl.isBlank()) {
-            _state.value = "Non configuré (local uniquement)"
+            _state.value = "Non configuré"
             return
         }
         stop()
@@ -65,7 +65,7 @@ class RelayClient(
         scope = null
         val baseUrl = AppConfig.getRelayBaseUrl(context)
         _state.value = if (baseUrl.isBlank()) {
-            "Non configuré (local uniquement)"
+            "Non configuré"
         } else {
             "Hors ligne (appuie sur Exécuter)"
         }
@@ -75,7 +75,7 @@ class RelayClient(
         if (!shouldRun) return
         val baseUrl = AppConfig.getRelayBaseUrl(context)
         if (baseUrl.isBlank()) {
-            _state.value = "Non configuré (local uniquement)"
+            _state.value = "Non configuré"
             return
         }
         if (!baseUrl.startsWith("https://", ignoreCase = true)) {

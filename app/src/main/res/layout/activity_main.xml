@@ -408,7 +408,7 @@
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="MCP en ligne (Relais HTTPS)"
+                            android:text="3. MCP en ligne (Relais HTTPS)"
                             android:textColor="#F8FAFC"
                             android:textSize="15sp"
                             android:textStyle="bold" />
@@ -418,7 +418,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="Non configuré (local uniquement)"
+                            android:text="Non configuré"
                             android:textColor="#CBD5E1"
                             android:textSize="12sp" />
 
@@ -465,52 +465,6 @@
                             android:textIsSelectable="true"
                             android:textSize="11sp" />
 
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnCopyPublicUrl"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:text="Copier l'URL MCP en ligne"
-                            android:textColor="#E2E8F0" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <!-- Claude Code Command Card -->
-                <com.google.android.material.card.MaterialCardView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="12dp"
-                    app:cardBackgroundColor="#1E293B"
-                    app:cardCornerRadius="14dp"
-                    app:strokeWidth="0dp">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:padding="14dp">
-
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:text="3. Commande Claude Code (Termux)"
-                            android:textColor="#F8FAFC"
-                            android:textSize="15sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:id="@+id/tvClaudeCommand"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:background="#0F172A"
-                            android:fontFamily="monospace"
-                            android:padding="10dp"
-                            android:textColor="#38BDF8"
-                            android:textIsSelectable="true"
-                            android:textSize="12sp" />
-
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
@@ -518,11 +472,11 @@
                             android:orientation="horizontal">
 
                             <com.google.android.material.button.MaterialButton
-                                android:id="@+id/btnCopyCommand"
+                                android:id="@+id/btnCopyPublicUrl"
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:text="Copier la commande" />
+                                android:text="Copier l'URL MCP en ligne" />
 
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnRegenToken"

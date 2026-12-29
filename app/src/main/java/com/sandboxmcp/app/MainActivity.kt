@@ -138,7 +138,7 @@ class MainActivity : AppCompatActivity() {
                     updateCommandText()
                     SandboxService.reconnectRelay(this)
                     val msg = if (normalized.isEmpty()) {
-                        "Relais désactivé (local uniquement)"
+                        "Relais désactivé"
                     } else {
                         "URL relais enregistrée"
                     }
@@ -173,11 +173,6 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnNotifAccess.setOnClickListener {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        }
-
-        binding.btnCopyCommand.setOnClickListener {
-            val cmd = AppConfig.getClaudeCodeCommand(this)
-            copySensitiveText("Claude Code MCP Command", cmd, "Commande copiée !")
         }
 
         binding.btnRegenToken.setOnClickListener {
@@ -662,7 +657,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateCommandText() {
-        binding.tvClaudeCommand.text = AppConfig.getClaudeCodeCommand(this)
         val publicUrl = AppConfig.getPublicMcpUrl(this)
         binding.tvPublicMcpUrl.text = publicUrl.ifBlank {
             "Colle l'URL HTTPS de ton relais Cloudflare Worker ci-dessus pour obtenir ton URL MCP en ligne."
@@ -701,8 +695,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 if (running) {
-                    binding.tvServiceStatus.text =
-                        "Actif • ${AppConfig.getMcpUrl(this@MainActivity)} • displayId=$displayId"
+                    binding.tvServiceStatus.text = "Actif • displayId=$displayId"
                     binding.btnToggleService.text = "Arrêter"
                     binding.btnQuickToggle.text = "Arrêter"
                     binding.btnQuickToggle.backgroundTintList =

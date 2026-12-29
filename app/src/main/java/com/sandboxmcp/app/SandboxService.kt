@@ -122,7 +122,7 @@ class SandboxService : Service() {
         val text = if (publicUrl.isNotBlank()) {
             "MCP en ligne actif"
         } else {
-            "MCP local sur ${AppConfig.getMcpUrl(this)}"
+            "Écran virtuel actif (relais non configuré)"
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_manage)

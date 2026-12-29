@@ -7,7 +7,6 @@ import java.security.SecureRandom
 
 object AppConfig {
     private const val PREFS_NAME = "sandbox_mcp_prefs"
-    private const val KEY_PORT = "mcp_port"
     private const val KEY_WIDTH = "display_width"
     private const val KEY_HEIGHT = "display_height"
     private const val KEY_DPI = "display_dpi"
@@ -17,8 +16,6 @@ object AppConfig {
     private const val KEY_RELAY_URL = "relay_base_url"
     private const val KEY_NATIVE_LAUNCH_MODE = "native_launch_mode"
 
-    const val DEFAULT_HOST = "127.0.0.1"
-    const val DEFAULT_PORT = 8080
     const val DEFAULT_WIDTH = 540
     const val DEFAULT_HEIGHT = 1280
     const val DEFAULT_DPI = 210
@@ -43,8 +40,6 @@ object AppConfig {
         return token
     }
 
-    fun getPort(context: Context): Int = prefs(context).getInt(KEY_PORT, DEFAULT_PORT)
-
     fun getDisplayWidth(context: Context): Int = prefs(context).getInt(KEY_WIDTH, DEFAULT_WIDTH)
 
     fun getDisplayHeight(context: Context): Int {
@@ -68,11 +63,6 @@ object AppConfig {
     }
 
     fun getDisplayDpi(context: Context): Int = prefs(context).getInt(KEY_DPI, DEFAULT_DPI)
-
-    fun getMcpUrl(context: Context): String = "http://$DEFAULT_HOST:${getPort(context)}/mcp"
-
-    fun getClaudeCodeCommand(context: Context): String =
-        "claude mcp add --transport http sandbox-mcp ${getMcpUrl(context)} --header \"Authorization: Bearer ${getToken(context)}\""
 
     fun getPinnedApps(context: Context): Set<String> =
         prefs(context).getStringSet(KEY_PINNED_APPS, emptySet())?.toSet() ?: emptySet()
@@ -131,11 +121,5 @@ object AppConfig {
         val base = getRelayBaseUrl(context)
         if (base.isBlank()) return ""
         return "$base/mcp/${getToken(context)}"
-    }
-
-    fun getPublicClaudeCodeCommand(context: Context): String {
-        val base = getRelayBaseUrl(context)
-        if (base.isBlank()) return ""
-        return "claude mcp add --transport http sandbox-mcp-online $base/mcp --header \"Authorization: Bearer ${getToken(context)}\""
     }
 }

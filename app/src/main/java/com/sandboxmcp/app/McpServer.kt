@@ -1,21 +1,6 @@
 package com.sandboxmcp.app
 
 import android.content.Context
-import io.ktor.http.ContentType
-import io.ktor.http.HttpStatusCode
-import io.ktor.serialization.kotlinx.json.json
-import io.ktor.server.application.call
-import io.ktor.server.application.install
-import io.ktor.server.cio.CIO
-import io.ktor.server.engine.ApplicationEngine
-import io.ktor.server.engine.embeddedServer
-import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
-import io.ktor.server.request.receiveText
-import io.ktor.server.response.respond
-import io.ktor.server.response.respondText
-import io.ktor.server.routing.get
-import io.ktor.server.routing.post
-import io.ktor.server.routing.routing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -47,8 +32,7 @@ import java.net.URI
 import java.util.concurrent.TimeUnit
 
 /**
- * Local Streamable HTTP MCP server (JSON-RPC 2.0) bound strictly to 127.0.0.1,
- * also invoked by RelayClient when online relay mode is active.
+ * JSON-RPC 2.0 MCP tool engine invoked by RelayClient when online relay mode is active.
  */
 class McpServer(private val context: Context) {
 
@@ -79,7 +63,8 @@ class McpServer(private val context: Context) {
         })
         .build()
 
-    private var engine: ApplicationEngine? = null
+    @Volatile
+    private var running: Boolean = false
     private val jsonFormat = Json {
         ignoreUnknownKeys = true
         prettyPrint = false
@@ -87,14 +72,14 @@ class McpServer(private val context: Context) {
     }
 
     val isRunning: Boolean
-        get() = engine != null
+        get() = running
 
     suspend fun handleRawJsonRpc(rawBody: String): Pair<Int, String> {
         val body = try {
             jsonFormat.parseToJsonElement(rawBody).jsonObject
         } catch (t: Throwable) {
             val err = rpcError(null, -32700, "JSON invalide: ${t.message}")
-            return HttpStatusCode.BadRequest.value to jsonFormat.encodeToString(err)
+            return 400 to jsonFormat.encodeToString(err)
         }
 
         val id = body["id"]
@@ -102,7 +87,7 @@ class McpServer(private val context: Context) {
         val params = body["params"] as? JsonObject
 
         if (id == null && method?.startsWith("notifications/") == true) {
-            return HttpStatusCode.Accepted.value to ""
+            return 202 to ""
         }
 
         val response: JsonObject? = when (method) {
@@ -143,67 +128,16 @@ class McpServer(private val context: Context) {
         }
 
         return if (response == null) {
-            HttpStatusCode.Accepted.value to ""
+            202 to ""
         } else {
-            HttpStatusCode.OK.value to jsonFormat.encodeToString(response)
+            200 to jsonFormat.encodeToString(response)
         }
     }
 
     fun start() {
-        if (engine != null) return
-
-        val port = AppConfig.getPort(context)
-        try {
-            engine = embeddedServer(CIO, host = AppConfig.DEFAULT_HOST, port = port) {
-                install(ContentNegotiation) {
-                    json(jsonFormat)
-                }
-
-                routing {
-                    get("/health") {
-                        call.respond(
-                            HttpStatusCode.OK,
-                            buildJsonObject {
-                                put("status", "ok")
-                                put("displayId", SandboxDisplayManager.displayId.value)
-                                put("shizukuReady", ShizukuBridge.status.value.serviceBound)
-                            }
-                        )
-                    }
-
-                    post("/mcp") {
-                        val expectedToken = AppConfig.getToken(this@McpServer.context)
-                        val authHeader = call.request.headers["Authorization"].orEmpty()
-                        if (!SecurityValidators.constantTimeEquals(authHeader, "Bearer $expectedToken")) {
-                            call.respond(
-                                HttpStatusCode.Unauthorized,
-                                buildJsonObject {
-                                    put("error", "Unauthorized: missing or invalid Bearer token")
-                                }
-                            )
-                            return@post
-                        }
-
-                        val rawBody = call.receiveText()
-                        val (status, responseBody) = handleRawJsonRpc(rawBody)
-                        if (status == HttpStatusCode.Accepted.value && responseBody.isEmpty()) {
-                            call.respond(HttpStatusCode.Accepted)
-                        } else {
-                            call.respondText(
-                                text = responseBody,
-                                contentType = ContentType.Application.Json,
-                                status = HttpStatusCode.fromValue(status)
-                            )
-                        }
-                    }
-                }
-            }.start(wait = false)
-
-            AppLogs.log("Serveur MCP démarré sur ${AppConfig.getMcpUrl(context)}")
-        } catch (t: Throwable) {
-            engine = null
-            AppLogs.log("Échec démarrage serveur MCP (port $port) : ${t.message ?: t.javaClass.simpleName}")
-        }
+        if (running) return
+        running = true
+        AppLogs.log("Moteur MCP démarré")
     }
 
     fun stop() {
@@ -212,12 +146,8 @@ class McpServer(private val context: Context) {
         for (session in activeSessions) {
             ShizukuBridge.releaseSessionDisplaySync(session.displayId)
         }
-        try {
-            engine?.stop(300, 1000)
-        } catch (_: Throwable) {
-        }
-        engine = null
-        AppLogs.log("Serveur MCP arrêté")
+        running = false
+        AppLogs.log("Moteur MCP arrêté")
     }
 
     private fun buildToolsList(): JsonArray = buildJsonArray {
