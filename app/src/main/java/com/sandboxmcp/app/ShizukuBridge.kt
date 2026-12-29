@@ -475,6 +475,69 @@ object ShizukuBridge {
         }
     }
 
+    private suspend fun resolveTargetUserId(): Pair<Int, String?> {
+        val ctx = appContext
+        val isolated = ctx != null && AppConfig.isIsolationEnabled(ctx)
+        return if (isolated) {
+            ensureIsolatedProfile()
+        } else {
+            0 to null
+        }
+    }
+
+    suspend fun openAppInfo(packageName: String): CommandResult {
+        val (uid, err) = resolveTargetUserId()
+        if (uid < 0) return CommandResult(-1, "", "Profil isolé indisponible : $err")
+        val cmd = "am start --user $uid --display 0 -f 0x10000000 " +
+            "-a android.settings.APPLICATION_DETAILS_SETTINGS " +
+            "-d ${shellQuote("package:$packageName")}"
+        return exec(cmd)
+    }
+
+    suspend fun openAppNotificationSettings(packageName: String): CommandResult {
+        val (uid, err) = resolveTargetUserId()
+        if (uid < 0) return CommandResult(-1, "", "Profil isolé indisponible : $err")
+        val cmd = "am start --user $uid --display 0 -f 0x10000000 " +
+            "-a android.settings.APP_NOTIFICATION_SETTINGS " +
+            "--es android.provider.extra.APP_PACKAGE ${shellQuote(packageName)}"
+        return exec(cmd)
+    }
+
+    suspend fun launchShortcutIntent(
+        packageName: String,
+        action: String?,
+        targetClass: String?,
+        dataUri: String?
+    ): CommandResult {
+        val (uid, err) = resolveTargetUserId()
+        if (uid < 0) return CommandResult(-1, "", "Profil isolé indisponible : $err")
+        if (uid > 0) {
+            val installRes = installAppInProfile(packageName, uid)
+            if (installRes.exitCode != 0) {
+                val installErr = installRes.stderr.ifBlank { installRes.stdout }.trim()
+                return CommandResult(-1, "", "Échec clonage dans le profil isolé (user $uid) : $installErr")
+            }
+        }
+        val parts = mutableListOf("am", "start", "--user", uid.toString(), "--display", "0", "-f", "0x10000000")
+        if (!action.isNullOrBlank()) {
+            parts.add("-a")
+            parts.add(shellQuote(action))
+        }
+        if (!targetClass.isNullOrBlank()) {
+            val component = if (targetClass.contains('/')) targetClass else "$packageName/$targetClass"
+            parts.add("-n")
+            parts.add(shellQuote(component))
+        } else {
+            parts.add("-p")
+            parts.add(shellQuote(packageName))
+        }
+        if (!dataUri.isNullOrBlank()) {
+            parts.add("-d")
+            parts.add(shellQuote(dataUri))
+        }
+        return exec(parts.joinToString(" "))
+    }
+
     fun injectMotionEvent(
         displayId: Int,
         action: Int,

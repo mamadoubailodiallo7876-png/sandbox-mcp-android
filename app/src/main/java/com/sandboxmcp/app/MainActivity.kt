@@ -488,7 +488,92 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private data class AppShortcutItem(
+        val label: String,
+        val action: String?,
+        val targetClass: String?,
+        val dataUri: String?
+    )
+
+    private fun loadStaticAppShortcuts(packageName: String): List<AppShortcutItem> {
+        return try {
+            val launchIntent = packageManager.getLaunchIntentForPackage(packageName) ?: return emptyList()
+            val component = launchIntent.component ?: return emptyList()
+            val activityInfo = packageManager.getActivityInfo(component, PackageManager.GET_META_DATA)
+            val resId = activityInfo.metaData?.getInt("android.app.shortcuts", 0) ?: 0
+            if (resId == 0) return emptyList()
+
+            val appResources = packageManager.getResourcesForApplication(packageName)
+            val parser = appResources.getXml(resId)
+            val androidNs = "http://schemas.android.com/apk/res/android"
+            val shortcuts = mutableListOf<AppShortcutItem>()
+
+            var inShortcut = false
+            var shortcutEnabled = true
+            var shortcutLabel = ""
+            var intentAction: String? = null
+            var intentTargetClass: String? = null
+            var intentData: String? = null
+
+            var eventType = parser.eventType
+            while (eventType != org.xmlpull.v1.XmlPullParser.END_DOCUMENT && shortcuts.size < 4) {
+                when (eventType) {
+                    org.xmlpull.v1.XmlPullParser.START_TAG -> {
+                        when (parser.name) {
+                            "shortcut" -> {
+                                inShortcut = true
+                                shortcutEnabled = parser.getAttributeBooleanValue(androidNs, "enabled", true)
+                                val labelRes = parser.getAttributeResourceValue(androidNs, "shortcutShortLabel", 0)
+                                    .takeIf { it != 0 }
+                                    ?: parser.getAttributeResourceValue(androidNs, "shortcutLongLabel", 0)
+                                shortcutLabel = if (labelRes != 0) {
+                                    runCatching { appResources.getString(labelRes) }.getOrDefault("")
+                                } else {
+                                    parser.getAttributeValue(androidNs, "shortcutShortLabel").orEmpty()
+                                }
+                                intentAction = null
+                                intentTargetClass = null
+                                intentData = null
+                            }
+                            "intent" -> if (inShortcut && intentAction == null && intentTargetClass == null) {
+                                intentAction = parser.getAttributeValue(androidNs, "action")
+                                intentTargetClass = parser.getAttributeValue(androidNs, "targetClass")
+                                intentData = parser.getAttributeValue(androidNs, "data")
+                            }
+                        }
+                    }
+                    org.xmlpull.v1.XmlPullParser.END_TAG -> {
+                        if (parser.name == "shortcut" && inShortcut) {
+                            if (shortcutEnabled && shortcutLabel.isNotBlank() &&
+                                (!intentAction.isNullOrBlank() || !intentTargetClass.isNullOrBlank())
+                            ) {
+                                shortcuts.add(
+                                    AppShortcutItem(
+                                        label = shortcutLabel,
+                                        action = intentAction,
+                                        targetClass = intentTargetClass,
+                                        dataUri = intentData
+                                    )
+                                )
+                            }
+                            inShortcut = false
+                        }
+                    }
+                }
+                eventType = parser.next()
+            }
+            parser.close()
+            shortcuts
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     private fun showDrawerItemMenu(app: InstalledAppItem, anchor: View) {
+        if (AppConfig.isNativeLaunchMode(this)) {
+            showNativeHostMenu(app, anchor)
+            return
+        }
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, 1, 0, "Ouvrir")
         popup.menu.add(0, 2, 1, "Arrêter (force-stop)")
@@ -498,22 +583,103 @@ class MainActivity : AppCompatActivity() {
             when (item.itemId) {
                 1 -> launchAppInSandbox(app)
                 2 -> stopAppInSandbox(app)
-                3 -> {
-                    AppConfig.removePinnedApp(this, app.packageName)
-                    AppLogs.log("Retiré du tiroir : ${app.label}")
-                    reloadAppDrawer()
-                    val uid = AppConfig.getSandboxUserId(this)
-                    if (uid > 0 && ShizukuBridge.status.value.serviceBound) {
-                        lifecycleScope.launch {
-                            ShizukuBridge.uninstallAppFromProfile(app.packageName, uid)
-                        }
-                    }
-                }
+                3 -> removeAppFromDrawerAndProfile(app)
                 4 -> showAppPickerDialog()
             }
             true
         }
         popup.show()
+    }
+
+    private fun showNativeHostMenu(app: InstalledAppItem, anchor: View) {
+        val shortcuts = loadStaticAppShortcuts(app.packageName)
+        val popup = PopupMenu(this, anchor)
+        var order = 0
+        shortcuts.forEachIndexed { idx, shortcut ->
+            popup.menu.add(0, 100 + idx, order++, shortcut.label)
+        }
+        popup.menu.add(1, 10, order++, "Infos sur l'appli")
+        popup.menu.add(1, 11, order++, "Notifications")
+        popup.menu.add(1, 12, order++, "Forcer l'arrêt")
+        popup.menu.add(1, 13, order++, "Désinstaller")
+        popup.menu.add(2, 14, order, "Gérer les apps")
+
+        popup.setOnMenuItemClickListener { item ->
+            when {
+                item.itemId in 100 until (100 + shortcuts.size) -> {
+                    val shortcut = shortcuts[item.itemId - 100]
+                    if (!ShizukuBridge.status.value.serviceBound) {
+                        Toast.makeText(this, "Connecte d'abord Shizuku dans Paramètres.", Toast.LENGTH_SHORT).show()
+                        showScreen(Screen.SETTINGS)
+                    } else {
+                        lifecycleScope.launch {
+                            AppLogs.log("Raccourci natif : ${app.label} → ${shortcut.label}")
+                            val res = ShizukuBridge.launchShortcutIntent(
+                                packageName = app.packageName,
+                                action = shortcut.action,
+                                targetClass = shortcut.targetClass,
+                                dataUri = shortcut.dataUri
+                            )
+                            if (res.exitCode != 0) {
+                                val err = res.stderr.ifBlank { res.stdout }.trim()
+                                Toast.makeText(this@MainActivity, "Échec: $err", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+                item.itemId == 10 -> openIsolatedAppInfo(app)
+                item.itemId == 11 -> openIsolatedAppNotifications(app)
+                item.itemId == 12 -> stopAppInSandbox(app)
+                item.itemId == 13 -> removeAppFromDrawerAndProfile(app)
+                item.itemId == 14 -> showAppPickerDialog()
+            }
+            true
+        }
+        popup.show()
+    }
+
+    private fun openIsolatedAppInfo(app: InstalledAppItem) {
+        if (!ShizukuBridge.status.value.serviceBound) {
+            Toast.makeText(this, "Connecte d'abord Shizuku dans Paramètres.", Toast.LENGTH_SHORT).show()
+            showScreen(Screen.SETTINGS)
+            return
+        }
+        lifecycleScope.launch {
+            val res = ShizukuBridge.openAppInfo(app.packageName)
+            if (res.exitCode != 0) {
+                val err = res.stderr.ifBlank { res.stdout }.trim()
+                AppLogs.log("Erreur Infos appli ${app.label}: $err")
+                Toast.makeText(this@MainActivity, "Échec: $err", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun openIsolatedAppNotifications(app: InstalledAppItem) {
+        if (!ShizukuBridge.status.value.serviceBound) {
+            Toast.makeText(this, "Connecte d'abord Shizuku dans Paramètres.", Toast.LENGTH_SHORT).show()
+            showScreen(Screen.SETTINGS)
+            return
+        }
+        lifecycleScope.launch {
+            val res = ShizukuBridge.openAppNotificationSettings(app.packageName)
+            if (res.exitCode != 0) {
+                val err = res.stderr.ifBlank { res.stdout }.trim()
+                AppLogs.log("Erreur Notifications ${app.label}: $err")
+                Toast.makeText(this@MainActivity, "Échec: $err", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun removeAppFromDrawerAndProfile(app: InstalledAppItem) {
+        AppConfig.removePinnedApp(this, app.packageName)
+        AppLogs.log("Retiré du tiroir : ${app.label}")
+        reloadAppDrawer()
+        val uid = AppConfig.getSandboxUserId(this)
+        if (uid > 0 && ShizukuBridge.status.value.serviceBound) {
+            lifecycleScope.launch {
+                ShizukuBridge.uninstallAppFromProfile(app.packageName, uid)
+            }
+        }
     }
 
     private fun toggleLaunchMode() {
