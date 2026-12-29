@@ -254,6 +254,9 @@ class MainActivity : AppCompatActivity() {
                     ShizukuBridge.stopApp(pkgToStop)
                 }
             }
+            if (screen == Screen.HOME) {
+                reloadAppDrawer()
+            }
         }
 
         if (isDisplay && !isLaunchingApp) {
@@ -365,21 +368,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun reloadAppDrawer() {
-        val pinned = AppConfig.getPinnedApps(this)
         lifecycleScope.launch {
             val apps = withContext(Dispatchers.IO) {
-                val pm = packageManager
-                pinned.mapNotNull { pkg ->
-                    try {
-                        val ai = pm.getApplicationInfo(pkg, 0)
-                        InstalledAppItem(
-                            packageName = pkg,
-                            label = pm.getApplicationLabel(ai).toString(),
-                            icon = pm.getApplicationIcon(ai)
-                        )
-                    } catch (_: Throwable) {
-                        null
+                val currentPinned = AppConfig.getPinnedApps(this@MainActivity).toMutableSet()
+                val sandboxUid = if (AppConfig.isIsolationEnabled(this@MainActivity) && ShizukuBridge.isShellBound()) {
+                    ShizukuBridge.resolveExistingSandboxUserId()
+                } else {
+                    AppConfig.getSandboxUserId(this@MainActivity)
+                }
+
+                if (sandboxUid > 0 && ShizukuBridge.isShellBound()) {
+                    val installedInSandbox = ShizukuBridge.listSandboxThirdPartyPackages(sandboxUid)
+                    val newlyDetected = installedInSandbox - currentPinned
+                    if (newlyDetected.isNotEmpty()) {
+                        currentPinned.addAll(newlyDetected)
+                        AppConfig.setPinnedApps(this@MainActivity, currentPinned)
+                        AppLogs.log("${newlyDetected.size} app(s) installée(s) dans le sandbox ajoutée(s) au tiroir")
                     }
+                }
+
+                currentPinned.mapNotNull { pkg ->
+                    ShizukuBridge.loadAppItemForPackage(this@MainActivity, pkg, sandboxUid)
                 }.sortedBy { it.label.lowercase() }
             }
             drawerAdapter.submitList(apps)
@@ -403,17 +412,36 @@ class MainActivity : AppCompatActivity() {
                 val intent = Intent(Intent.ACTION_MAIN).apply {
                     addCategory(Intent.CATEGORY_LAUNCHER)
                 }
+                val byPackage = linkedMapOf<String, InstalledAppItem>()
                 pm.queryIntentActivities(intent, 0)
                     .filter { it.activityInfo.packageName != packageName }
-                    .distinctBy { it.activityInfo.packageName }
-                    .map {
-                        InstalledAppItem(
-                            packageName = it.activityInfo.packageName,
-                            label = it.loadLabel(pm).toString(),
-                            icon = it.loadIcon(pm)
-                        )
+                    .forEach {
+                        val pkg = it.activityInfo.packageName
+                        if (!byPackage.containsKey(pkg)) {
+                            byPackage[pkg] = InstalledAppItem(
+                                packageName = pkg,
+                                label = it.loadLabel(pm).toString(),
+                                icon = it.loadIcon(pm)
+                            )
+                        }
                     }
-                    .sortedBy { it.label.lowercase() }
+
+                if (AppConfig.isIsolationEnabled(this@MainActivity) && ShizukuBridge.isShellBound()) {
+                    val sandboxUid = ShizukuBridge.resolveExistingSandboxUserId()
+                    if (sandboxUid > 0) {
+                        val sandboxPkgs = ShizukuBridge.listSandboxThirdPartyPackages(sandboxUid)
+                        for (pkg in sandboxPkgs) {
+                            if (!byPackage.containsKey(pkg)) {
+                                val item = ShizukuBridge.loadAppItemForPackage(this@MainActivity, pkg, sandboxUid)
+                                if (item != null) {
+                                    byPackage[pkg] = item
+                                }
+                            }
+                        }
+                    }
+                }
+
+                byPackage.values.sortedBy { it.label.lowercase() }
             }
 
             if (isFinishing || isDestroyed) {
@@ -845,6 +873,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
+            var wasShizukuBound = false
             combine(
                 ShizukuBridge.status,
                 SandboxService.isRunning,
@@ -852,6 +881,10 @@ class MainActivity : AppCompatActivity() {
             ) { shizuku, running, displayId ->
                 Triple(shizuku, running, displayId)
             }.collect { (shizuku, running, displayId) ->
+                if (shizuku.serviceBound && !wasShizukuBound) {
+                    reloadAppDrawer()
+                }
+                wasShizukuBound = shizuku.serviceBound
                 binding.tvShizukuStatus.text = shizuku.detail
                 binding.btnShizuku.isEnabled = !shizuku.serviceBound
                 binding.btnShizuku.text = when {

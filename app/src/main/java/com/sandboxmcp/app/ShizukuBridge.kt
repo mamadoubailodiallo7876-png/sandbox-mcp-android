@@ -399,6 +399,95 @@ object ShizukuBridge {
         return res
     }
 
+    suspend fun resolveExistingSandboxUserId(): Int {
+        val ctx = appContext ?: return -1
+        val saved = AppConfig.getSandboxUserId(ctx)
+        if (saved > 0) return saved
+        if (shellService == null) return -1
+        val namedMatch = listAndroidUsers().entries.firstOrNull { (id, name) ->
+            id > 0 && name.equals(PROFILE_NAME, ignoreCase = true)
+        }
+        if (namedMatch != null) {
+            AppConfig.setSandboxUserId(ctx, namedMatch.key)
+            return namedMatch.key
+        }
+        return -1
+    }
+
+    suspend fun listSandboxThirdPartyPackages(userId: Int): Set<String> {
+        if (userId <= 0 || shellService == null) return emptySet()
+        val selfPkg = appContext?.packageName
+        val res = exec("pm list packages --user $userId -3")
+        if (res.exitCode != 0) return emptySet()
+        return res.stdout.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("package:") }
+            .map { it.removePrefix("package:").trim() }
+            .filter { it.isNotEmpty() && it != selfPkg }
+            .toSet()
+    }
+
+    suspend fun getSandboxPackageBaseApk(packageName: String, userId: Int): String? {
+        if (userId <= 0 || shellService == null) return null
+        val res = exec("pm path --user $userId ${shellQuote(packageName)}")
+        if (res.exitCode != 0) return null
+        val paths = res.stdout.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("package:") }
+            .map { it.removePrefix("package:").trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        return paths.firstOrNull { it.endsWith("/base.apk") } ?: paths.firstOrNull()
+    }
+
+    @Suppress("DEPRECATION")
+    suspend fun loadAppItemForPackage(
+        context: Context,
+        packageName: String,
+        sandboxUserId: Int
+    ): InstalledAppItem? = withContext(Dispatchers.IO) {
+        val pm = context.packageManager
+        try {
+            val ai = pm.getApplicationInfo(packageName, 0)
+            return@withContext InstalledAppItem(
+                packageName = packageName,
+                label = pm.getApplicationLabel(ai).toString(),
+                icon = pm.getApplicationIcon(ai)
+            )
+        } catch (_: Throwable) {
+            // App is not installed on host user 0 — check sandbox profile APK
+        }
+
+        if (sandboxUserId <= 0 || shellService == null) return@withContext null
+        val apkPath = getSandboxPackageBaseApk(packageName, sandboxUserId) ?: return@withContext null
+        try {
+            val pkgInfo = pm.getPackageArchiveInfo(apkPath, 0)
+            val appInfo = pkgInfo?.applicationInfo?.apply {
+                sourceDir = apkPath
+                publicSourceDir = apkPath
+            }
+            if (appInfo != null) {
+                val label = runCatching { appInfo.loadLabel(pm).toString() }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: packageName.substringAfterLast('.')
+                val icon = runCatching { appInfo.loadIcon(pm) }.getOrNull()
+                return@withContext InstalledAppItem(
+                    packageName = packageName,
+                    label = label,
+                    icon = icon
+                )
+            }
+        } catch (_: Throwable) {
+            // Fall back to package-based label if archive metadata cannot be read
+        }
+        InstalledAppItem(
+            packageName = packageName,
+            label = packageName.substringAfterLast('.'),
+            icon = null
+        )
+    }
+
     suspend fun listApps(includeSystem: Boolean = false): List<AppInfo> = withContext(Dispatchers.IO) {
         val ctx = appContext ?: return@withContext emptyList()
         val pm = ctx.packageManager
@@ -406,19 +495,39 @@ object ShizukuBridge {
             addCategory(android.content.Intent.CATEGORY_LAUNCHER)
         }
         val resolveInfos = pm.queryIntentActivities(intent, 0)
+        val appsByPkg = linkedMapOf<String, AppInfo>()
         resolveInfos
             .filter {
                 val appInfo = it.activityInfo.applicationInfo
                 includeSystem || (appInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) == 0
             }
-            .map {
-                AppInfo(
-                    packageName = it.activityInfo.packageName,
-                    label = it.loadLabel(pm).toString()
-                )
+            .forEach {
+                val pkg = it.activityInfo.packageName
+                if (!appsByPkg.containsKey(pkg)) {
+                    appsByPkg[pkg] = AppInfo(
+                        packageName = pkg,
+                        label = it.loadLabel(pm).toString()
+                    )
+                }
             }
-            .distinctBy { it.packageName }
-            .sortedBy { it.label.lowercase() }
+
+        if (AppConfig.isIsolationEnabled(ctx) && shellService != null) {
+            val uid = resolveExistingSandboxUserId()
+            if (uid > 0) {
+                val sandboxPkgs = listSandboxThirdPartyPackages(uid)
+                for (pkg in sandboxPkgs) {
+                    if (!appsByPkg.containsKey(pkg)) {
+                        val item = loadAppItemForPackage(ctx, pkg, uid)
+                        appsByPkg[pkg] = AppInfo(
+                            packageName = pkg,
+                            label = item?.label ?: pkg.substringAfterLast('.')
+                        )
+                    }
+                }
+            }
+        }
+
+        appsByPkg.values.sortedBy { it.label.lowercase() }
     }
 
     suspend fun launchApp(packageName: String, displayId: Int): CommandResult {
@@ -449,8 +558,15 @@ object ShizukuBridge {
             ?.flattenToShortString()
 
         val targetComponent = component ?: run {
-            val res = exec("cmd package resolve-activity --brief --user $targetUserId ${shellQuote(packageName)} | tail -n 1")
-            res.stdout.trim().takeIf { it.contains("/") }.orEmpty()
+            val launcherRes = exec(
+                "cmd package resolve-activity --brief --user $targetUserId " +
+                    "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER " +
+                    "${shellQuote(packageName)} | tail -n 1"
+            )
+            launcherRes.stdout.trim().takeIf { it.contains("/") } ?: run {
+                val fallbackRes = exec("cmd package resolve-activity --brief --user $targetUserId ${shellQuote(packageName)} | tail -n 1")
+                fallbackRes.stdout.trim().takeIf { it.contains("/") }.orEmpty()
+            }
         }
 
         if (targetComponent.isBlank()) {
