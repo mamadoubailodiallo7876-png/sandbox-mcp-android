@@ -367,10 +367,20 @@ class MainActivity : AppCompatActivity() {
         reloadAppDrawer()
     }
 
+    private fun isInstalledOnHost(packageName: String): Boolean {
+        return try {
+            packageManager.getApplicationInfo(packageName, 0)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun reloadAppDrawer() {
         lifecycleScope.launch {
             val apps = withContext(Dispatchers.IO) {
                 val currentPinned = AppConfig.getPinnedApps(this@MainActivity).toMutableSet()
+                val hiddenSandbox = AppConfig.getHiddenSandboxApps(this@MainActivity)
                 val sandboxUid = if (AppConfig.isIsolationEnabled(this@MainActivity) && ShizukuBridge.isShellBound()) {
                     ShizukuBridge.resolveExistingSandboxUserId()
                 } else {
@@ -379,11 +389,15 @@ class MainActivity : AppCompatActivity() {
 
                 if (sandboxUid > 0 && ShizukuBridge.isShellBound()) {
                     val installedInSandbox = ShizukuBridge.listSandboxThirdPartyPackages(sandboxUid)
-                    val newlyDetected = installedInSandbox - currentPinned
+                    // Only auto-add apps installed EXCLUSIVELY inside the sandbox (e.g. via sandbox Play Store),
+                    // never apps already installed on the host phone or unchecked by the user.
+                    val newlyDetected = installedInSandbox.filter { pkg ->
+                        pkg !in currentPinned && pkg !in hiddenSandbox && !isInstalledOnHost(pkg)
+                    }
                     if (newlyDetected.isNotEmpty()) {
                         currentPinned.addAll(newlyDetected)
                         AppConfig.setPinnedApps(this@MainActivity, currentPinned)
-                        AppLogs.log("${newlyDetected.size} app(s) installée(s) dans le sandbox ajoutée(s) au tiroir")
+                        AppLogs.log("${newlyDetected.size} app(s) Play Store sandbox ajoutée(s) au tiroir")
                     }
                 }
 
@@ -474,6 +488,11 @@ class MainActivity : AppCompatActivity() {
                     d.dismiss()
                     val selected = adapter.getSelectedPackages()
                     val newlyAdded = selected - previous
+                    val removed = previous - selected
+                    val hidden = AppConfig.getHiddenSandboxApps(this@MainActivity).toMutableSet()
+                    hidden.removeAll(selected)
+                    hidden.addAll(removed.filter { !isInstalledOnHost(it) })
+                    AppConfig.setHiddenSandboxApps(this@MainActivity, hidden)
                     AppConfig.setPinnedApps(this@MainActivity, selected)
                     AppLogs.log("Tiroir mis à jour (${selected.size} app(s))")
                     reloadAppDrawer()

@@ -11,6 +11,7 @@ object AppConfig {
     private const val KEY_HEIGHT = "display_height"
     private const val KEY_DPI = "display_dpi"
     private const val KEY_PINNED_APPS = "pinned_apps"
+    private const val KEY_HIDDEN_SANDBOX_APPS = "hidden_sandbox_apps"
     private const val KEY_SANDBOX_USER_ID = "sandbox_user_id"
     private const val KEY_ISOLATION_ENABLED = "isolation_enabled"
     private const val KEY_RELAY_URL = "relay_base_url"
@@ -81,6 +82,13 @@ object AppConfig {
         val current = getPinnedApps(context).toMutableSet()
         current.remove(packageName)
         setPinnedApps(context, current)
+    }
+
+    fun getHiddenSandboxApps(context: Context): Set<String> =
+        prefs(context).getStringSet(KEY_HIDDEN_SANDBOX_APPS, emptySet())?.toSet() ?: emptySet()
+
+    fun setHiddenSandboxApps(context: Context, packages: Set<String>) {
+        prefs(context).edit().putStringSet(KEY_HIDDEN_SANDBOX_APPS, packages.toSet()).apply()
     }
 
     fun getSandboxUserId(context: Context): Int = prefs(context).getInt(KEY_SANDBOX_USER_ID, -1)
