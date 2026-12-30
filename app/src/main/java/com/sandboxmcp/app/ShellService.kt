@@ -103,18 +103,12 @@ class ShellService() : IShellService.Stub() {
         val flagOwnDisplayGroup = 1 shl 11
         val flagAlwaysUnlocked = 1 shl 12
         val flagTouchFeedbackDisabled = 1 shl 13
-        // Android 14+ (API 34+): OWN_FOCUS + STEAL_TOP_FOCUS_DISABLED (both require TRUSTED)
-        // keep top focus & IME client bound to display 0 when apps launch or receive input on the virtual display.
-        val flagOwnFocus = 1 shl 14
-        val flagStealTopFocusDisabled = 1 shl 16
 
         val baseTrusted = flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted
-        val focusIsolated = flagOwnFocus or flagStealTopFocusDisabled
 
+        // Note: Do NOT add VIRTUAL_DISPLAY_FLAG_OWN_FOCUS (1 shl 14) or STEAL_TOP_FOCUS_DISABLED (1 shl 16)
+        // — on Samsung One UI 7 they cause a black screen and empty accessibility tree on the virtual display.
         val flagCandidates = intArrayOf(
-            baseTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked or flagTouchFeedbackDisabled or focusIsolated,
-            baseTrusted or flagOwnDisplayGroup or flagTouchFeedbackDisabled or focusIsolated,
-            baseTrusted or focusIsolated,
             baseTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked or flagTouchFeedbackDisabled,
             baseTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked,
             baseTrusted or flagOwnDisplayGroup,
