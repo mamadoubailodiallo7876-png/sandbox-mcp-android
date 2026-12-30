@@ -32,19 +32,34 @@
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_add" />
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnLaunchModeToggle"
-                style="?attr/materialButtonOutlinedStyle"
+            <FrameLayout
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="12dp"
-                android:text="Sandbox"
-                android:textSize="11sp"
-                app:cornerRadius="17dp" />
+                android:clipChildren="false"
+                android:clipToPadding="false">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnLaunchModeToggle"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="12dp"
+                    android:text="Sandbox"
+                    android:textSize="11sp"
+                    app:cornerRadius="17dp" />
+
+                <View
+                    android:id="@+id/vSandboxMcpActiveDot"
+                    android:layout_width="10dp"
+                    android:layout_height="10dp"
+                    android:layout_gravity="top|start"
+                    android:background="@drawable/bg_mcp_active_dot"
+                    android:visibility="gone" />
+            </FrameLayout>
          
             <View
                 android:layout_width="0dp"

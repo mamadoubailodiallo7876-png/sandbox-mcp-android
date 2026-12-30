@@ -898,6 +898,21 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             McpServer.activePackages.collect { activePkgs ->
                 drawerAdapter.setActiveMcpPackages(activePkgs)
+                val dot = binding.vSandboxMcpActiveDot
+                if (activePkgs.isNotEmpty()) {
+                    dot.visibility = View.VISIBLE
+                    if (dot.animation == null) {
+                        val blink = android.view.animation.AlphaAnimation(1.0f, 0.2f).apply {
+                            duration = 550L
+                            repeatMode = android.view.animation.Animation.REVERSE
+                            repeatCount = android.view.animation.Animation.INFINITE
+                        }
+                        dot.startAnimation(blink)
+                    }
+                } else {
+                    dot.clearAnimation()
+                    dot.visibility = View.GONE
+                }
             }
         }
 

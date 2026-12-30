@@ -11,9 +11,14 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Foreground service keeping the hidden VirtualDisplay, local MCP server,
@@ -23,6 +28,8 @@ class SandboxService : Service() {
 
     private var mcpServer: McpServer? = null
     private var relayClient: RelayClient? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var activityBadgeJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -72,6 +79,7 @@ class SandboxService : Service() {
             relayClient = RelayClient(applicationContext, server).also { it.start() }
         }
 
+        startActivityBadgeObserver()
         _isRunning.value = true
         return START_STICKY
     }
@@ -82,12 +90,62 @@ class SandboxService : Service() {
     }
 
     private fun stopEverything() {
+        activityBadgeJob?.cancel()
+        activityBadgeJob = null
+        clearActivityBadge()
         relayClient?.stop()
         relayClient = null
         mcpServer?.stop()
         mcpServer = null
         SandboxDisplayManager.stop()
         _isRunning.value = false
+    }
+
+    private fun startActivityBadgeObserver() {
+        if (activityBadgeJob?.isActive == true) return
+        activityBadgeJob = serviceScope.launch {
+            McpServer.activePackages.collect { activePkgs ->
+                updateActivityBadge(activePkgs)
+            }
+        }
+    }
+
+    private fun updateActivityBadge(activePkgs: Set<String>) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (activePkgs.isEmpty()) {
+            manager.cancel(ACTIVITY_NOTIFICATION_ID)
+            return
+        }
+        val openIntent = PendingIntent.getActivity(
+            this,
+            2,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val count = activePkgs.size
+        val summary = if (count == 1) {
+            "1 application active en arrière-plan"
+        } else {
+            "$count applications actives en arrière-plan"
+        }
+        val badgeNotification = NotificationCompat.Builder(this, ACTIVITY_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_mcp_activity_dot)
+            .setColor(0xFFEF4444.toInt())
+            .setContentTitle("Activité MCP en cours")
+            .setContentText(summary)
+            .setContentIntent(openIntent)
+            .setNumber(count)
+            .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .build()
+        manager.notify(ACTIVITY_NOTIFICATION_ID, badgeNotification)
+    }
+
+    private fun clearActivityBadge() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(ACTIVITY_NOTIFICATION_ID)
     }
 
     private fun createNotificationChannel() {
@@ -101,6 +159,18 @@ class SandboxService : Service() {
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
+
+        val activityChannel = NotificationChannel(
+            ACTIVITY_CHANNEL_ID,
+            "Activité MCP (Badge)",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Affiche un point rouge sur l'icône SandboxMCP lorsqu'une appli est pilotée par le MCP"
+            setShowBadge(true)
+            setSound(null, null)
+            enableVibration(false)
+        }
+        manager.createNotificationChannel(activityChannel)
     }
 
     private fun buildNotification(): Notification {
@@ -136,7 +206,9 @@ class SandboxService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "sandbox_mcp_channel"
+        private const val ACTIVITY_CHANNEL_ID = "sandbox_mcp_activity_badge"
         private const val NOTIFICATION_ID = 4201
+        private const val ACTIVITY_NOTIFICATION_ID = 4202
         const val ACTION_START = "com.sandboxmcp.app.ACTION_START"
         const val ACTION_STOP = "com.sandboxmcp.app.ACTION_STOP"
         const val ACTION_RECONNECT_RELAY = "com.sandboxmcp.app.ACTION_RECONNECT_RELAY"
