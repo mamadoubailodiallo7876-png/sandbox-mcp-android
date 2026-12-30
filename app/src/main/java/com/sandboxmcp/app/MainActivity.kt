@@ -29,7 +29,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -983,12 +985,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun startPreviewLoop() {
         lifecycleScope.launch {
-            while (isActive) {
-                if (SandboxService.isRunning.value && currentScreen == Screen.DISPLAY) {
-                    refreshPreviewIfChanged()
-                    delay(120)
-                } else {
-                    delay(1000)
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (isActive) {
+                    if (SandboxService.isRunning.value && currentScreen == Screen.DISPLAY) {
+                        refreshPreviewIfChanged()
+                        delay(120)
+                    } else {
+                        delay(1000)
+                    }
                 }
             }
         }

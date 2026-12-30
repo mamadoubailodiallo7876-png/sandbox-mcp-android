@@ -684,11 +684,43 @@ object ShizukuBridge {
     }
 
     suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, displayId: Int): CommandResult {
-        return exec("input -d $displayId swipe $x1 $y1 $x2 $y2 $durationMs")
+        val clampedDuration = durationMs.coerceIn(50, 5000)
+        val downTime = android.os.SystemClock.uptimeMillis()
+        if (injectMotionEvent(displayId, android.view.MotionEvent.ACTION_DOWN, x1.toFloat(), y1.toFloat(), downTime, downTime)) {
+            val steps = (clampedDuration / 25).coerceIn(4, 24)
+            val stepDelay = (clampedDuration / steps).toLong().coerceAtLeast(10L)
+            var allOk = true
+            for (i in 1..steps) {
+                delay(stepDelay)
+                val fraction = i.toFloat() / steps.toFloat()
+                val curX = x1 + (x2 - x1) * fraction
+                val curY = y1 + (y2 - y1) * fraction
+                val now = android.os.SystemClock.uptimeMillis()
+                if (!injectMotionEvent(displayId, android.view.MotionEvent.ACTION_MOVE, curX, curY, downTime, now)) {
+                    allOk = false
+                    break
+                }
+            }
+            val upTime = android.os.SystemClock.uptimeMillis()
+            val upOk = injectMotionEvent(displayId, android.view.MotionEvent.ACTION_UP, x2.toFloat(), y2.toFloat(), downTime, upTime)
+            if (allOk && upOk) {
+                return CommandResult(0, "injected", "")
+            }
+        }
+        return exec("input -d $displayId swipe $x1 $y1 $x2 $y2 $clampedDuration")
     }
 
     suspend fun longPress(x: Int, y: Int, durationMs: Int = 800, displayId: Int): CommandResult {
-        return exec("input -d $displayId swipe $x $y $x $y ${durationMs.coerceIn(300, 5000)}")
+        val clampedDuration = durationMs.coerceIn(300, 5000)
+        val downTime = android.os.SystemClock.uptimeMillis()
+        if (injectMotionEvent(displayId, android.view.MotionEvent.ACTION_DOWN, x.toFloat(), y.toFloat(), downTime, downTime)) {
+            delay(clampedDuration.toLong())
+            val upTime = android.os.SystemClock.uptimeMillis()
+            if (injectMotionEvent(displayId, android.view.MotionEvent.ACTION_UP, x.toFloat(), y.toFloat(), downTime, upTime)) {
+                return CommandResult(0, "injected", "")
+            }
+        }
+        return exec("input -d $displayId swipe $x $y $x $y $clampedDuration")
     }
 
     suspend fun typeText(text: String, displayId: Int): CommandResult {
