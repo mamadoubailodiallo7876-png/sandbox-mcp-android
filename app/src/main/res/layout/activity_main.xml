@@ -242,18 +242,17 @@
         android:id="@+id/viewSettings"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#0F172A"
+        android:background="#090E1A"
         android:orientation="vertical"
         android:visibility="gone">
 
+        <!-- Barre supérieure -->
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="58dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="12dp"
-            android:paddingTop="12dp"
-            android:paddingBottom="8dp">
+            android:paddingHorizontal="12dp">
 
             <ImageButton
                 android:id="@+id/btnCloseSettings"
@@ -268,57 +267,86 @@
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
+                android:layout_marginStart="6dp"
                 android:layout_weight="1"
                 android:text="Paramètres"
                 android:textColor="#F8FAFC"
-                android:textSize="20sp"
+                android:textSize="19sp"
                 android:textStyle="bold" />
+
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnAutoUpdate"
-                style="@style/Widget.Material3.Button.TonalButton"
+                style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="wrap_content"
                 android:layout_height="36dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minWidth="0dp"
-                android:paddingHorizontal="12dp"
+                android:paddingHorizontal="14dp"
                 android:text="Mettre à jour"
+                android:textAllCaps="false"
+                android:textColor="#E2E8F0"
                 android:textSize="12sp"
-                app:cornerRadius="18dp" />
+                app:backgroundTint="#111A2E"
+                app:cornerRadius="18dp"
+                app:strokeColor="#293852"
+                app:strokeWidth="1dp" />
         </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#162136" />
 
         <ScrollView
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:fillViewport="true">
+            android:clipToPadding="false"
+            android:fillViewport="true"
+            android:overScrollMode="never">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:padding="16dp">
+                android:paddingHorizontal="16dp"
+                android:paddingTop="14dp"
+                android:paddingBottom="28dp">
+
+                <!-- Section : Système -->
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginBottom="8dp"
+                    android:letterSpacing="0.08"
+                    android:text="SYSTÈME"
+                    android:textColor="#64748B"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
 
                 <!-- Shizuku Card -->
                 <com.google.android.material.card.MaterialCardView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="12dp"
-                    app:cardBackgroundColor="#1E293B"
-                    app:cardCornerRadius="14dp"
-                    app:strokeWidth="0dp">
+                    android:layout_marginBottom="18dp"
+                    app:cardBackgroundColor="#111A2E"
+                    app:cardCornerRadius="18dp"
+                    app:cardElevation="0dp"
+                    app:strokeColor="#1E2B45"
+                    app:strokeWidth="1dp">
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="vertical"
-                        android:padding="14dp">
+                        android:padding="16dp">
 
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="1. Shizuku (Débogage sans fil)"
+                            android:text="Shizuku (Débogage sans fil)"
                             android:textColor="#F8FAFC"
                             android:textSize="15sp"
                             android:textStyle="bold" />
@@ -327,39 +355,61 @@
                             android:id="@+id/tvShizukuStatus"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
+                            android:layout_marginTop="4dp"
+                            android:lineSpacingExtra="2dp"
                             android:text="Vérification..."
-                            android:textColor="#CBD5E1"
+                            android:textColor="#94A3B8"
                             android:textSize="13sp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnShizuku"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:text="Autoriser / Connecter Shizuku" />
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:layout_marginTop="12dp"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="Autoriser / Connecter Shizuku"
+                            android:textAllCaps="false"
+                            android:textColor="#FFFFFF"
+                            android:textSize="13sp"
+                            app:backgroundTint="#2563EB"
+                            app:cornerRadius="12dp" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
-                <!-- Service & Virtual Display Card -->
+                <!-- Section : Sandbox & Contrôles -->
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginBottom="8dp"
+                    android:letterSpacing="0.08"
+                    android:text="SANDBOX &amp; CONTRÔLES"
+                    android:textColor="#64748B"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <!-- Service & Controls Card -->
                 <com.google.android.material.card.MaterialCardView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="12dp"
-                    app:cardBackgroundColor="#1E293B"
-                    app:cardCornerRadius="14dp"
-                    app:strokeWidth="0dp">
+                    android:layout_marginBottom="18dp"
+                    app:cardBackgroundColor="#111A2E"
+                    app:cardCornerRadius="18dp"
+                    app:cardElevation="0dp"
+                    app:strokeColor="#1E2B45"
+                    app:strokeWidth="1dp">
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="vertical"
-                        android:padding="14dp">
+                        android:padding="16dp">
 
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="2. Serveur MCP &amp; Écran virtuel"
+                            android:text="Serveur MCP &amp; Écran virtuel"
                             android:textColor="#F8FAFC"
                             android:textSize="15sp"
                             android:textStyle="bold" />
@@ -368,88 +418,139 @@
                             android:id="@+id/tvServiceStatus"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
+                            android:layout_marginTop="4dp"
                             android:text="Arrêté"
-                            android:textColor="#CBD5E1"
+                            android:textColor="#94A3B8"
                             android:textSize="13sp" />
 
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
+                            android:layout_marginTop="12dp"
                             android:orientation="horizontal">
 
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnToggleService"
                                 android:layout_width="0dp"
-                                android:layout_height="wrap_content"
+                                android:layout_height="44dp"
                                 android:layout_weight="1"
-                                android:text="Exécuter" />
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:text="Exécuter"
+                                android:textAllCaps="false"
+                                android:textColor="#FFFFFF"
+                                android:textSize="13sp"
+                                app:backgroundTint="#2563EB"
+                                app:cornerRadius="12dp" />
 
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnNotifAccess"
                                 style="@style/Widget.Material3.Button.OutlinedButton"
                                 android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="8dp"
+                                android:layout_height="44dp"
+                                android:layout_marginStart="10dp"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:paddingHorizontal="16dp"
                                 android:text="Notifications"
-                                android:textColor="#E2E8F0" />
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="13sp"
+                                app:cornerRadius="12dp"
+                                app:strokeColor="#293852"
+                                app:strokeWidth="1dp" />
                         </LinearLayout>
 
                         <TextView
                             android:id="@+id/tvNotifStatus"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
+                            android:layout_marginTop="8dp"
                             android:text="Accès notifications : désactivé"
-                            android:textColor="#94A3B8"
+                            android:textColor="#64748B"
                             android:textSize="12sp" />
 
                         <View
                             android:layout_width="match_parent"
                             android:layout_height="1dp"
-                            android:layout_marginTop="12dp"
-                            android:layout_marginBottom="10dp"
-                            android:background="#334155" />
+                            android:layout_marginVertical="14dp"
+                            android:background="#1E2B45" />
 
-                        <com.google.android.material.switchmaterial.SwitchMaterial
-                            android:id="@+id/switchSandboxMute"
+                        <!-- Ligne interrupteur Son & Micro -->
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="Couper son &amp; micro du sandbox"
-                            android:textColor="#F8FAFC"
-                            android:textSize="14sp" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
 
-                        <TextView
-                            android:id="@+id/tvSandboxMuteHint"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            android:text="Coupe haut-parleur et micro uniquement dans le sandbox (sans affecter ton téléphone)."
-                            android:textColor="#94A3B8"
-                            android:textSize="12sp" />
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="12dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:text="Couper son &amp; micro"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="14sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/tvSandboxMuteHint"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:lineSpacingExtra="2dp"
+                                    android:text="Uniquement dans le sandbox, sans affecter ton téléphone."
+                                    android:textColor="#94A3B8"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+
+                            <com.google.android.material.switchmaterial.SwitchMaterial
+                                android:id="@+id/switchSandboxMute"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:contentDescription="Couper son et micro du sandbox" />
+                        </LinearLayout>
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
+
+                <!-- Section : Relais en ligne -->
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginBottom="8dp"
+                    android:letterSpacing="0.08"
+                    android:text="RELAIS EN LIGNE"
+                    android:textColor="#64748B"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
 
                 <!-- Online MCP Relay Card -->
                 <com.google.android.material.card.MaterialCardView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="12dp"
-                    app:cardBackgroundColor="#1E293B"
-                    app:cardCornerRadius="14dp"
-                    app:strokeWidth="0dp">
+                    android:layout_marginBottom="18dp"
+                    app:cardBackgroundColor="#111A2E"
+                    app:cardCornerRadius="18dp"
+                    app:cardElevation="0dp"
+                    app:strokeColor="#1E2B45"
+                    app:strokeWidth="1dp">
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="vertical"
-                        android:padding="14dp">
+                        android:padding="16dp">
 
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="3. MCP en ligne (Relais HTTPS)"
+                            android:text="Relais HTTPS Cloudflare"
                             android:textColor="#F8FAFC"
                             android:textSize="15sp"
                             android:textStyle="bold" />
@@ -460,47 +561,56 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
                             android:text="Non configuré"
-                            android:textColor="#CBD5E1"
+                            android:textColor="#94A3B8"
                             android:textSize="12sp" />
 
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
+                            android:layout_marginTop="12dp"
                             android:gravity="center_vertical"
                             android:orientation="horizontal">
 
                             <EditText
                                 android:id="@+id/etRelayUrl"
                                 android:layout_width="0dp"
-                                android:layout_height="wrap_content"
+                                android:layout_height="44dp"
                                 android:layout_weight="1"
-                                android:background="#0F172A"
-                                android:hint="URL du relais Cloudflare Worker"
+                                android:background="@drawable/bg_settings_input"
+                                android:hint="https://ton-relais.workers.dev"
                                 android:inputType="textUri"
-                                android:padding="10dp"
+                                android:paddingHorizontal="12dp"
                                 android:singleLine="true"
                                 android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
+                                android:textColorHint="#475569"
                                 android:textSize="12sp" />
 
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnSaveRelay"
                                 android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
+                                android:layout_height="44dp"
                                 android:layout_marginStart="8dp"
-                                android:minWidth="0dp"
-                                android:text="OK" />
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:minWidth="56dp"
+                                android:paddingHorizontal="14dp"
+                                android:text="OK"
+                                android:textAllCaps="false"
+                                android:textColor="#FFFFFF"
+                                android:textSize="13sp"
+                                app:backgroundTint="#2563EB"
+                                app:cornerRadius="12dp" />
                         </LinearLayout>
 
                         <TextView
                             android:id="@+id/tvPublicMcpUrl"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:background="#0F172A"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_settings_input"
                             android:fontFamily="monospace"
-                            android:padding="10dp"
+                            android:lineSpacingExtra="2dp"
+                            android:padding="12dp"
                             android:text="Colle l'URL du relais ci-dessus pour obtenir ton URL MCP en ligne."
                             android:textColor="#38BDF8"
                             android:textIsSelectable="true"
@@ -509,41 +619,70 @@
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
+                            android:layout_marginTop="12dp"
                             android:orientation="horizontal">
 
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnCopyPublicUrl"
                                 android:layout_width="0dp"
-                                android:layout_height="wrap_content"
+                                android:layout_height="44dp"
                                 android:layout_weight="1"
-                                android:text="Copier l'URL MCP en ligne" />
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:text="Copier l'URL MCP"
+                                android:textAllCaps="false"
+                                android:textColor="#FFFFFF"
+                                android:textSize="13sp"
+                                app:backgroundTint="#2563EB"
+                                app:cornerRadius="12dp" />
 
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnRegenToken"
                                 style="@style/Widget.Material3.Button.OutlinedButton"
                                 android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="8dp"
+                                android:layout_height="44dp"
+                                android:layout_marginStart="10dp"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:paddingHorizontal="14dp"
                                 android:text="Nouveau token"
-                                android:textColor="#E2E8F0" />
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="12sp"
+                                app:cornerRadius="12dp"
+                                app:strokeColor="#293852"
+                                app:strokeWidth="1dp" />
                         </LinearLayout>
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
+
+                <!-- Section : Activité -->
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginBottom="8dp"
+                    android:letterSpacing="0.08"
+                    android:text="ACTIVITÉ"
+                    android:textColor="#64748B"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
 
                 <!-- Logs Card -->
                 <com.google.android.material.card.MaterialCardView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    app:cardBackgroundColor="#1E293B"
-                    app:cardCornerRadius="14dp"
-                    app:strokeWidth="0dp">
+                    app:cardBackgroundColor="#111A2E"
+                    app:cardCornerRadius="18dp"
+                    app:cardElevation="0dp"
+                    app:strokeColor="#1E2B45"
+                    app:strokeWidth="1dp">
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="vertical"
-                        android:padding="14dp">
+                        android:padding="16dp">
 
                         <TextView
                             android:layout_width="match_parent"
@@ -557,13 +696,14 @@
                             android:id="@+id/tvLogs"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:background="#0F172A"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_settings_input"
                             android:fontFamily="monospace"
-                            android:minHeight="90dp"
-                            android:padding="10dp"
+                            android:lineSpacingExtra="3dp"
+                            android:minHeight="100dp"
+                            android:padding="12dp"
                             android:text="Aucune activité pour l'instant."
-                            android:textColor="#A7F3D0"
+                            android:textColor="#86EFAC"
                             android:textSize="11sp" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>

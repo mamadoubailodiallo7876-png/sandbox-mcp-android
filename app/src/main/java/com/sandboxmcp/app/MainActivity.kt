@@ -1015,7 +1015,13 @@ class MainActivity : AppCompatActivity() {
                 }
                 wasShizukuBound = shizuku.serviceBound
                 binding.tvShizukuStatus.text = shizuku.detail
+                binding.tvShizukuStatus.setTextColor(
+                    Color.parseColor(if (shizuku.serviceBound) "#4ADE80" else "#94A3B8")
+                )
                 binding.btnShizuku.isEnabled = !shizuku.serviceBound
+                binding.btnShizuku.backgroundTintList = ColorStateList.valueOf(
+                    Color.parseColor(if (shizuku.serviceBound) "#1E293B" else "#2563EB")
+                )
                 binding.btnShizuku.text = when {
                     shizuku.serviceBound -> "Shizuku connecté"
                     shizuku.permissionGranted -> "Reconnecter ShellService"
@@ -1024,14 +1030,20 @@ class MainActivity : AppCompatActivity() {
 
                 if (running) {
                     binding.tvServiceStatus.text = "Actif • displayId=$displayId"
+                    binding.tvServiceStatus.setTextColor(Color.parseColor("#4ADE80"))
                     binding.btnToggleService.text = "Arrêter"
+                    binding.btnToggleService.backgroundTintList =
+                        ColorStateList.valueOf(Color.parseColor("#DC2626"))
                     binding.btnQuickToggle.text = "Arrêter"
                     binding.btnQuickToggle.backgroundTintList =
                         ColorStateList.valueOf(Color.parseColor("#DC2626"))
                     binding.btnQuickToggle.setTextColor(Color.WHITE)
                 } else {
                     binding.tvServiceStatus.text = "Arrêté"
+                    binding.tvServiceStatus.setTextColor(Color.parseColor("#94A3B8"))
                     binding.btnToggleService.text = "Exécuter"
+                    binding.btnToggleService.backgroundTintList =
+                        ColorStateList.valueOf(Color.parseColor("#2563EB"))
                     binding.btnQuickToggle.text = "Exécuter"
                     binding.btnQuickToggle.backgroundTintList =
                         ColorStateList.valueOf(Color.parseColor("#2563EB"))
