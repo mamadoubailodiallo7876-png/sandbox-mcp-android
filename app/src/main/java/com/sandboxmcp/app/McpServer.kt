@@ -1518,9 +1518,14 @@ class McpServer(private val context: Context) {
     private suspend fun resolveDisplayId(args: JsonObject): Pair<Int?, String?> {
         cleanupExpiredSessions()
         val sid = args["session_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        if (sid.isEmpty()) return requireReadyDisplayId() to "Écran virtuel inactif."
+        if (sid.isEmpty()) {
+            val id = requireReadyDisplayId()
+            if (id != null) touchDisplayActivity(id)
+            return id to "Écran virtuel inactif."
+        }
         val s = sessions[sid] ?: return null to "Session '$sid' introuvable ou expirée."
         s.lastUsedMs = System.currentTimeMillis()
+        touchDisplayActivity(s.displayId)
         return s.displayId to null
     }
 
@@ -1760,7 +1765,15 @@ class McpServer(private val context: Context) {
     }
 
     companion object {
+        private const val ACTIVE_PACKAGE_IDLE_TIMEOUT_MS = 20_000L
+
+        private val lastPackageByDisplay = java.util.concurrent.ConcurrentHashMap<Int, String>()
         private val activeByDisplay = java.util.concurrent.ConcurrentHashMap<Int, String>()
+        private val expiryTasksByDisplay =
+            java.util.concurrent.ConcurrentHashMap<Int, java.util.concurrent.ScheduledFuture<*>>()
+        private val activityScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "McpActivityExpiry").apply { isDaemon = true }
+        }
         private val _activePackages = MutableStateFlow<Set<String>>(emptySet())
         val activePackages: StateFlow<Set<String>> = _activePackages.asStateFlow()
 
@@ -1768,22 +1781,60 @@ class McpServer(private val context: Context) {
             _activePackages.value = activeByDisplay.values.toSet()
         }
 
+        private fun scheduleDisplayExpiry(displayId: Int) {
+            expiryTasksByDisplay.remove(displayId)?.cancel(false)
+            val task = activityScheduler.schedule(
+                {
+                    expiryTasksByDisplay.remove(displayId)
+                    if (activeByDisplay.remove(displayId) != null) {
+                        publishActivePackages()
+                    }
+                },
+                ACTIVE_PACKAGE_IDLE_TIMEOUT_MS,
+                java.util.concurrent.TimeUnit.MILLISECONDS
+            )
+            expiryTasksByDisplay[displayId] = task
+        }
+
         fun markDisplayActivePackage(displayId: Int, packageName: String) {
+            lastPackageByDisplay[displayId] = packageName
             activeByDisplay[displayId] = packageName
+            scheduleDisplayExpiry(displayId)
             publishActivePackages()
         }
 
+        fun touchDisplayActivity(displayId: Int) {
+            val pkg = lastPackageByDisplay[displayId] ?: return
+            val changed = activeByDisplay.put(displayId, pkg) != pkg
+            scheduleDisplayExpiry(displayId)
+            if (changed) {
+                publishActivePackages()
+            }
+        }
+
         fun clearDisplayActivePackage(displayId: Int) {
+            expiryTasksByDisplay.remove(displayId)?.cancel(false)
+            lastPackageByDisplay.remove(displayId)
             if (activeByDisplay.remove(displayId) != null) {
                 publishActivePackages()
             }
         }
 
         fun markPackageStopped(packageName: String) {
+            val lastIt = lastPackageByDisplay.entries.iterator()
+            while (lastIt.hasNext()) {
+                val entry = lastIt.next()
+                if (entry.value == packageName) {
+                    expiryTasksByDisplay.remove(entry.key)?.cancel(false)
+                    lastIt.remove()
+                }
+            }
             var changed = false
             val it = activeByDisplay.entries.iterator()
             while (it.hasNext()) {
-                if (it.next().value == packageName) {
+                val entry = it.next()
+                if (entry.value == packageName) {
+                    expiryTasksByDisplay.remove(entry.key)?.cancel(false)
                     it.remove()
                     changed = true
                 }
@@ -1793,11 +1844,18 @@ class McpServer(private val context: Context) {
             }
         }
 
-        fun clearAllActivePackages() {
+        fun clearActiveIndicators() {
+            expiryTasksByDisplay.values.forEach { it.cancel(false) }
+            expiryTasksByDisplay.clear()
             if (activeByDisplay.isNotEmpty() || _activePackages.value.isNotEmpty()) {
                 activeByDisplay.clear()
                 _activePackages.value = emptySet()
             }
+        }
+
+        fun clearAllActivePackages() {
+            lastPackageByDisplay.clear()
+            clearActiveIndicators()
         }
     }
 }

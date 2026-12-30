@@ -63,6 +63,7 @@ class RelayClient(
         webSocket = null
         scope?.cancel()
         scope = null
+        McpServer.clearActiveIndicators()
         val baseUrl = AppConfig.getRelayBaseUrl(context)
         _state.value = if (baseUrl.isBlank()) {
             "Non configuré"
@@ -114,6 +115,7 @@ class RelayClient(
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                 if (webSocket === ws) {
                     webSocket = null
+                    McpServer.clearActiveIndicators()
                     scheduleReconnect("Déconnecté")
                 }
             }
@@ -121,6 +123,7 @@ class RelayClient(
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                 if (webSocket === ws) {
                     webSocket = null
+                    McpServer.clearActiveIndicators()
                     AppLogs.log("Relais MCP erreur: ${t.message}")
                     scheduleReconnect("Reconnexion au relais...")
                 }
