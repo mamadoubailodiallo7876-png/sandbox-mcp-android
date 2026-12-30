@@ -103,6 +103,22 @@ export default {
     }
 
     const parts = url.pathname.split("/").filter(Boolean);
+    // Temporary signed screenshot endpoint: GET /shot/<64-hex-tokenHash>/<32..64-hex-shotId>.(jpg|png)
+    if (request.method === "GET" && parts.length === 3 && parts[0] === "shot") {
+      const tokenHashParam = parts[1];
+      const filePart = parts[2];
+      const shotMatch = /^([0-9a-f]{32,64})\.(jpg|png)$/.exec(filePart);
+      if (!/^[0-9a-f]{64}$/.test(tokenHashParam) || !shotMatch) {
+        return jsonResponse({ error: "Not found" }, 404, request, env);
+      }
+      if (!isTokenHashAllowed(tokenHashParam, env.ALLOWED_TOKEN_HASHES)) {
+        return jsonResponse({ error: "Forbidden" }, 403, request, env);
+      }
+      const id = env.RELAY_HUB.idFromName(tokenHashParam);
+      const stub = env.RELAY_HUB.get(id);
+      return stub.fetch(request);
+    }
+
     const isMcpPathToken = parts.length === 2 && parts[0] === "mcp";
     const isAllowedRoute =
       url.pathname === "/ws" ||
@@ -136,7 +152,13 @@ export default {
 
     const id = env.RELAY_HUB.idFromName(tokenHash);
     const stub = env.RELAY_HUB.get(id);
-    return stub.fetch(request);
+    if (url.pathname === "/ws") {
+      return stub.fetch(request);
+    }
+    const forwardedHeaders = new Headers(request.headers);
+    forwardedHeaders.set("X-Sandbox-Token-Hash", tokenHash);
+    const forwardedRequest = new Request(request, { headers: forwardedHeaders });
+    return stub.fetch(forwardedRequest);
   },
 };
 
@@ -146,11 +168,88 @@ export class RelayHub {
     this.env = env;
     this.phoneSocket = null;
     this.pending = new Map();
+    this.screenshots = new Map();
+  }
+
+  pruneScreenshots() {
+    const now = Date.now();
+    for (const [id, entry] of this.screenshots.entries()) {
+      if (entry.expiresAt <= now) {
+        this.screenshots.delete(id);
+      }
+    }
+    while (this.screenshots.size > 5) {
+      const oldestKey = this.screenshots.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.screenshots.delete(oldestKey);
+    }
+  }
+
+  attachScreenshotUrlIfPresent(replyBody, origin, tokenHash) {
+    if (!tokenHash || typeof replyBody !== "string" || !replyBody.includes('"type":"image"')) {
+      return replyBody;
+    }
+    try {
+      const parsed = JSON.parse(replyBody);
+      const content = parsed?.result?.content;
+      if (!Array.isArray(content)) return replyBody;
+      const imageBlock = content.find((c) => c && c.type === "image" && typeof c.data === "string" && c.data.length > 0);
+      if (!imageBlock) return replyBody;
+
+      const mimeType = imageBlock.mimeType === "image/png" ? "image/png" : "image/jpeg";
+      const ext = mimeType === "image/png" ? "png" : "jpg";
+      const binary = atob(imageBlock.data);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+
+      const rand = new Uint8Array(24);
+      crypto.getRandomValues(rand);
+      const shotId = Array.from(rand, (b) => b.toString(16).padStart(2, "0")).join("");
+
+      this.pruneScreenshots();
+      this.screenshots.set(shotId, {
+        bytes,
+        mimeType,
+        expiresAt: Date.now() + 120_000,
+      });
+
+      const shotUrl = `${origin}/shot/${tokenHash}/${shotId}.${ext}`;
+      const textBlock = content.find((c) => c && c.type === "text" && typeof c.text === "string");
+      if (textBlock) {
+        textBlock.text = `${textBlock.text}\nIMAGE_URL=${shotUrl} (valide 2 min)`;
+      } else {
+        content.push({ type: "text", text: `IMAGE_URL=${shotUrl} (valide 2 min)` });
+      }
+      return JSON.stringify(parsed);
+    } catch {
+      return replyBody;
+    }
   }
 
   async fetch(request) {
     const url = new URL(request.url);
     const secHeaders = buildSecurityHeaders(request, this.env);
+
+    // 0. Temporary screenshot fetch
+    const shotParts = url.pathname.split("/").filter(Boolean);
+    if (request.method === "GET" && shotParts.length === 3 && shotParts[0] === "shot") {
+      this.pruneScreenshots();
+      const match = /^([0-9a-f]{32,64})\.(jpg|png)$/.exec(shotParts[2]);
+      const entry = match ? this.screenshots.get(match[1]) : null;
+      if (!entry) {
+        return jsonResponse({ error: "Screenshot expired or not found" }, 404, request, this.env);
+      }
+      return new Response(entry.bytes, {
+        status: 200,
+        headers: {
+          "Content-Type": entry.mimeType,
+          "Cache-Control": "no-store",
+          ...secHeaders,
+        },
+      });
+    }
 
     // 1. Phone WebSocket connection
     if (url.pathname === "/ws") {
@@ -288,7 +387,9 @@ export class RelayHub {
         if (status === 202 || !reply.body) {
           return new Response(null, { status: 202, headers: secHeaders });
         }
-        return new Response(reply.body, {
+        const tokenHash = request.headers.get("X-Sandbox-Token-Hash") || "";
+        const finalBody = this.attachScreenshotUrlIfPresent(reply.body, url.origin, tokenHash);
+        return new Response(finalBody, {
           status,
           headers: {
             "Content-Type": "application/json",

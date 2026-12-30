@@ -287,3 +287,62 @@ test("RelayHub cleans up pending map and timer when send() throws", async () => 
     assert.equal(hub.pending.size, 0);
   });
 });
+
+test("RelayHub attaches temporary IMAGE_URL on screenshot replies and serves JPEG via /shot/", async () => {
+  await withMockWebSocketPair(async (created) => {
+    const hub = new RelayHub({}, {});
+    await hub.fetch(
+      new Request("https://relay.example/ws", { headers: { Upgrade: "websocket" } })
+    );
+    const server = created[0].server;
+    const tokenHash = await sha256Hex(VALID_TOKEN);
+    const fakeJpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const fakeB64 = Buffer.from(fakeJpegBytes).toString("base64");
+
+    const mcpPromise = hub.fetch(
+      new Request("https://relay.example/mcp", {
+        method: "POST",
+        headers: { "X-Sandbox-Token-Hash": tokenHash },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "get_screenshot" } }),
+      })
+    );
+
+    await new Promise((r) => setTimeout(r, 10));
+    const outgoing = JSON.parse(server.sent[0]);
+    server.emit("message", {
+      data: JSON.stringify({
+        requestId: outgoing.requestId,
+        status: 200,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 9,
+          result: {
+            content: [
+              { type: "image", data: fakeB64, mimeType: "image/jpeg" },
+              { type: "text", text: "Capture OK" },
+            ],
+          },
+        }),
+      }),
+    });
+
+    const mcpRes = await mcpPromise;
+    assert.equal(mcpRes.status, 200);
+    const parsed = await mcpRes.json();
+    const text = parsed.result.content.find((c) => c.type === "text").text;
+    const match = /IMAGE_URL=(https:\/\/relay\.example\/shot\/[0-9a-f]{64}\/[0-9a-f]{48}\.jpg)/.exec(text);
+    assert.ok(match, `Expected IMAGE_URL in text: ${text}`);
+
+    const shotRes = await hub.fetch(new Request(match[1], { method: "GET" }));
+    assert.equal(shotRes.status, 200);
+    assert.equal(shotRes.headers.get("Content-Type"), "image/jpeg");
+    const received = new Uint8Array(await shotRes.arrayBuffer());
+    assert.deepEqual(received, fakeJpegBytes);
+
+    const missingRes = await hub.fetch(
+      new Request(`https://relay.example/shot/${tokenHash}/${"0".repeat(48)}.jpg`, { method: "GET" })
+    );
+    assert.equal(missingRes.status, 404);
+  });
+});
+
