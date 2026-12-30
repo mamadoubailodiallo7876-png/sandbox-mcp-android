@@ -613,7 +613,11 @@ object ShizukuBridge {
         }
 
         val cmd = "am start --user $targetUserId --display $effectiveDisplayId -f 0x10000000 -n ${shellQuote(targetComponent)}"
-        return exec(cmd)
+        val res = exec(cmd)
+        if (res.exitCode == 0 && effectiveDisplayId == SandboxDisplayManager.displayId.value) {
+            SandboxDisplayManager.requestImmediateFrame()
+        }
+        return res
     }
 
     suspend fun stopApp(packageName: String): CommandResult {

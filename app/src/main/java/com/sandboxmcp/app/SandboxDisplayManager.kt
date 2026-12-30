@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicReference
 object SandboxDisplayManager {
     private const val DISPLAY_NAME = "SandboxMCP_VirtualDisplay"
     private const val MIN_PREVIEW_INTERVAL_MS = 120L
+    private const val MIN_BACKGROUND_COPY_INTERVAL_MS = 350L
 
     private var appContext: Context? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -84,7 +85,7 @@ object SandboxDisplayManager {
                 val now = SystemClock.uptimeMillis()
                 val needCopy = when {
                     captureRequested -> true
-                    !isPreviewActive -> latestBitmapRef.get() == null
+                    !isPreviewActive -> latestBitmapRef.get() == null || (now - lastCopyTimeMs) >= MIN_BACKGROUND_COPY_INTERVAL_MS
                     else -> (now - lastCopyTimeMs) >= MIN_PREVIEW_INTERVAL_MS
                 }
                 if (!needCopy) {
