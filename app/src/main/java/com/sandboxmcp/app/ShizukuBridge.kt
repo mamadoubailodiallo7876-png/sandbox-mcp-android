@@ -647,7 +647,7 @@ object ShizukuBridge {
                 val installErr = installRes.stderr.ifBlank { installRes.stdout }.trim()
                 return CommandResult(-1, "", "Échec clonage dans le profil isolé (user $uid) : $installErr")
             }
-            if (AppConfig.isSandboxAudioMicMuted(ctx)) {
+            if (ctx != null && AppConfig.isSandboxAudioMicMuted(ctx)) {
                 applySandboxAudioMicPolicyForPackage(packageName, uid, muted = true)
             }
             uid
