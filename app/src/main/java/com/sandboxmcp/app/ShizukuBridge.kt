@@ -381,7 +381,20 @@ object ShizukuBridge {
         return res
     }
 
+    private val appItemCache = java.util.concurrent.ConcurrentHashMap<String, InstalledAppItem>()
+
+    fun invalidateAppItemCache(packageName: String? = null) {
+        if (packageName == null) {
+            appItemCache.clear()
+        } else {
+            appItemCache.remove(packageName)
+        }
+    }
+
+    fun getCachedAppItem(packageName: String): InstalledAppItem? = appItemCache[packageName]
+
     suspend fun uninstallAppFromProfile(packageName: String, userId: Int): CommandResult {
+        invalidateAppItemCache(packageName)
         return exec("pm uninstall --user $userId ${shellQuote(packageName)}")
     }
 
@@ -393,6 +406,7 @@ object ShizukuBridge {
         }
         val res = exec("pm remove-user $userId")
         if (res.exitCode == 0) {
+            invalidateAppItemCache()
             AppConfig.setSandboxUserId(ctx, -1)
             AppLogs.log("Profil isolé supprimé (userId=$userId)")
         }
@@ -414,17 +428,31 @@ object ShizukuBridge {
         return -1
     }
 
-    suspend fun listSandboxThirdPartyPackages(userId: Int): Set<String> {
-        if (userId <= 0 || shellService == null) return emptySet()
+    suspend fun listSandboxThirdPartyPackagesWithPaths(userId: Int): Map<String, String> {
+        if (userId <= 0 || shellService == null) return emptyMap()
         val selfPkg = appContext?.packageName
-        val res = exec("pm list packages --user $userId -3")
-        if (res.exitCode != 0) return emptySet()
-        return res.stdout.lineSequence()
+        val res = exec("pm list packages --user $userId -3 -f")
+        if (res.exitCode != 0) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        res.stdout.lineSequence()
             .map { it.trim() }
             .filter { it.startsWith("package:") }
-            .map { it.removePrefix("package:").trim() }
-            .filter { it.isNotEmpty() && it != selfPkg }
-            .toSet()
+            .forEach { line ->
+                val body = line.removePrefix("package:").trim()
+                val eqIdx = body.lastIndexOf('=')
+                if (eqIdx > 0 && eqIdx < body.lastIndex) {
+                    val apkPath = body.substring(0, eqIdx).trim()
+                    val pkg = body.substring(eqIdx + 1).trim()
+                    if (pkg.isNotEmpty() && pkg != selfPkg) {
+                        out[pkg] = apkPath
+                    }
+                }
+            }
+        return out
+    }
+
+    suspend fun listSandboxThirdPartyPackages(userId: Int): Set<String> {
+        return listSandboxThirdPartyPackagesWithPaths(userId).keys
     }
 
     suspend fun getSandboxPackageBaseApk(packageName: String, userId: Int): String? {
@@ -444,22 +472,29 @@ object ShizukuBridge {
     suspend fun loadAppItemForPackage(
         context: Context,
         packageName: String,
-        sandboxUserId: Int
+        sandboxUserId: Int,
+        preloadedApkPath: String? = null
     ): InstalledAppItem? = withContext(Dispatchers.IO) {
+        appItemCache[packageName]?.let { return@withContext it }
+
         val pm = context.packageManager
         try {
             val ai = pm.getApplicationInfo(packageName, 0)
-            return@withContext InstalledAppItem(
+            val item = InstalledAppItem(
                 packageName = packageName,
                 label = pm.getApplicationLabel(ai).toString(),
                 icon = pm.getApplicationIcon(ai)
             )
+            appItemCache[packageName] = item
+            return@withContext item
         } catch (_: Throwable) {
             // App is not installed on host user 0 — check sandbox profile APK
         }
 
         if (sandboxUserId <= 0 || shellService == null) return@withContext null
-        val apkPath = getSandboxPackageBaseApk(packageName, sandboxUserId) ?: return@withContext null
+        val apkPath = preloadedApkPath?.takeIf { it.isNotBlank() }
+            ?: getSandboxPackageBaseApk(packageName, sandboxUserId)
+            ?: return@withContext null
         try {
             val pkgInfo = pm.getPackageArchiveInfo(apkPath, 0)
             val appInfo = pkgInfo?.applicationInfo?.apply {
@@ -472,20 +507,24 @@ object ShizukuBridge {
                     ?.takeIf { it.isNotBlank() }
                     ?: packageName.substringAfterLast('.')
                 val icon = runCatching { appInfo.loadIcon(pm) }.getOrNull()
-                return@withContext InstalledAppItem(
+                val item = InstalledAppItem(
                     packageName = packageName,
                     label = label,
                     icon = icon
                 )
+                appItemCache[packageName] = item
+                return@withContext item
             }
         } catch (_: Throwable) {
             // Fall back to package-based label if archive metadata cannot be read
         }
-        InstalledAppItem(
+        val fallback = InstalledAppItem(
             packageName = packageName,
             label = packageName.substringAfterLast('.'),
             icon = null
         )
+        appItemCache[packageName] = fallback
+        fallback
     }
 
     suspend fun listApps(includeSystem: Boolean = false): List<AppInfo> = withContext(Dispatchers.IO) {

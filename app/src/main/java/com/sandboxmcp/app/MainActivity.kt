@@ -378,42 +378,69 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var drawerLoadJob: kotlinx.coroutines.Job? = null
+
+    private fun renderDrawerApps(apps: List<InstalledAppItem>) {
+        drawerAdapter.submitList(apps)
+        if (apps.isEmpty()) {
+            binding.layoutDrawerEmpty.visibility = View.VISIBLE
+            binding.rvAppDrawer.visibility = View.GONE
+        } else {
+            binding.layoutDrawerEmpty.visibility = View.GONE
+            binding.rvAppDrawer.visibility = View.VISIBLE
+        }
+    }
+
     private fun reloadAppDrawer() {
-        lifecycleScope.launch {
-            val apps = withContext(Dispatchers.IO) {
-                val currentPinned = AppConfig.getPinnedApps(this@MainActivity).toMutableSet()
+        drawerLoadJob?.cancel()
+        drawerLoadJob = lifecycleScope.launch {
+            val currentPinned = AppConfig.getPinnedApps(this@MainActivity).toMutableSet()
+
+            // Phase 1: Instant load from memory cache & host PackageManager (zero shell commands)
+            val fastApps = withContext(Dispatchers.IO) {
+                currentPinned.mapNotNull { pkg ->
+                    ShizukuBridge.getCachedAppItem(pkg)
+                        ?: ShizukuBridge.loadAppItemForPackage(this@MainActivity, pkg, -1)
+                }.sortedBy { it.label.lowercase() }
+            }
+            renderDrawerApps(fastApps)
+
+            // Phase 2: Background sync for sandbox-only apps in a single shell command
+            if (!AppConfig.isIsolationEnabled(this@MainActivity) || !ShizukuBridge.isShellBound()) {
+                return@launch
+            }
+            val updatedApps = withContext(Dispatchers.IO) {
+                val sandboxUid = ShizukuBridge.resolveExistingSandboxUserId()
+                if (sandboxUid <= 0) return@withContext null
+
                 val hiddenSandbox = AppConfig.getHiddenSandboxApps(this@MainActivity)
-                val sandboxUid = if (AppConfig.isIsolationEnabled(this@MainActivity) && ShizukuBridge.isShellBound()) {
-                    ShizukuBridge.resolveExistingSandboxUserId()
-                } else {
-                    AppConfig.getSandboxUserId(this@MainActivity)
+                val sandboxApkMap = ShizukuBridge.listSandboxThirdPartyPackagesWithPaths(sandboxUid)
+
+                val newlyDetected = sandboxApkMap.keys.filter { pkg ->
+                    pkg !in currentPinned && pkg !in hiddenSandbox && !isInstalledOnHost(pkg)
+                }
+                if (newlyDetected.isNotEmpty()) {
+                    currentPinned.addAll(newlyDetected)
+                    AppConfig.setPinnedApps(this@MainActivity, currentPinned)
+                    AppLogs.log("${newlyDetected.size} app(s) Play Store sandbox ajoutée(s) au tiroir")
                 }
 
-                if (sandboxUid > 0 && ShizukuBridge.isShellBound()) {
-                    val installedInSandbox = ShizukuBridge.listSandboxThirdPartyPackages(sandboxUid)
-                    // Only auto-add apps installed EXCLUSIVELY inside the sandbox (e.g. via sandbox Play Store),
-                    // never apps already installed on the host phone or unchecked by the user.
-                    val newlyDetected = installedInSandbox.filter { pkg ->
-                        pkg !in currentPinned && pkg !in hiddenSandbox && !isInstalledOnHost(pkg)
-                    }
-                    if (newlyDetected.isNotEmpty()) {
-                        currentPinned.addAll(newlyDetected)
-                        AppConfig.setPinnedApps(this@MainActivity, currentPinned)
-                        AppLogs.log("${newlyDetected.size} app(s) Play Store sandbox ajoutée(s) au tiroir")
-                    }
+                val missingFromFast = currentPinned.any { pkg -> fastApps.none { it.packageName == pkg } }
+                if (newlyDetected.isEmpty() && !missingFromFast) {
+                    return@withContext null
                 }
 
                 currentPinned.mapNotNull { pkg ->
-                    ShizukuBridge.loadAppItemForPackage(this@MainActivity, pkg, sandboxUid)
+                    ShizukuBridge.loadAppItemForPackage(
+                        this@MainActivity,
+                        pkg,
+                        sandboxUid,
+                        preloadedApkPath = sandboxApkMap[pkg]
+                    )
                 }.sortedBy { it.label.lowercase() }
             }
-            drawerAdapter.submitList(apps)
-            if (apps.isEmpty()) {
-                binding.layoutDrawerEmpty.visibility = View.VISIBLE
-                binding.rvAppDrawer.visibility = View.GONE
-            } else {
-                binding.layoutDrawerEmpty.visibility = View.GONE
-                binding.rvAppDrawer.visibility = View.VISIBLE
+            if (updatedApps != null) {
+                renderDrawerApps(updatedApps)
             }
         }
     }
@@ -434,7 +461,8 @@ class MainActivity : AppCompatActivity() {
                     .forEach {
                         val pkg = it.activityInfo.packageName
                         if (!byPackage.containsKey(pkg)) {
-                            byPackage[pkg] = InstalledAppItem(
+                            val cached = ShizukuBridge.getCachedAppItem(pkg)
+                            byPackage[pkg] = cached ?: InstalledAppItem(
                                 packageName = pkg,
                                 label = it.loadLabel(pm).toString(),
                                 icon = it.loadIcon(pm)
@@ -445,10 +473,15 @@ class MainActivity : AppCompatActivity() {
                 if (AppConfig.isIsolationEnabled(this@MainActivity) && ShizukuBridge.isShellBound()) {
                     val sandboxUid = ShizukuBridge.resolveExistingSandboxUserId()
                     if (sandboxUid > 0) {
-                        val sandboxPkgs = ShizukuBridge.listSandboxThirdPartyPackages(sandboxUid)
-                        for (pkg in sandboxPkgs) {
+                        val sandboxApkMap = ShizukuBridge.listSandboxThirdPartyPackagesWithPaths(sandboxUid)
+                        for ((pkg, apkPath) in sandboxApkMap) {
                             if (!byPackage.containsKey(pkg)) {
-                                val item = ShizukuBridge.loadAppItemForPackage(this@MainActivity, pkg, sandboxUid)
+                                val item = ShizukuBridge.loadAppItemForPackage(
+                                    this@MainActivity,
+                                    pkg,
+                                    sandboxUid,
+                                    preloadedApkPath = apkPath
+                                )
                                 if (item != null) {
                                     byPackage[pkg] = item
                                 }
