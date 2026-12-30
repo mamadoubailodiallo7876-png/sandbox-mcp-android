@@ -16,6 +16,7 @@ object AppConfig {
     private const val KEY_ISOLATION_ENABLED = "isolation_enabled"
     private const val KEY_RELAY_URL = "relay_base_url"
     private const val KEY_NATIVE_LAUNCH_MODE = "native_launch_mode"
+    private const val KEY_SANDBOX_AV_MUTED = "sandbox_audio_mic_muted"
 
     const val DEFAULT_WIDTH = 540
     const val DEFAULT_HEIGHT = 1280
@@ -109,6 +110,13 @@ object AppConfig {
 
     fun setNativeLaunchMode(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_NATIVE_LAUNCH_MODE, enabled).apply()
+    }
+
+    fun isSandboxAudioMicMuted(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SANDBOX_AV_MUTED, false)
+
+    fun setSandboxAudioMicMuted(context: Context, muted: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SANDBOX_AV_MUTED, muted).apply()
     }
 
     fun getRelayBaseUrl(context: Context): String {

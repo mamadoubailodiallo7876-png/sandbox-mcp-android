@@ -569,6 +569,67 @@ object ShizukuBridge {
         appsByPkg.values.sortedBy { it.label.lowercase() }
     }
 
+    /**
+     * Mutes or unmutes speaker (PLAY_AUDIO + TAKE_AUDIO_FOCUS) and microphone (RECORD_AUDIO)
+     * strictly for a single package inside the isolated sandbox profile (never user 0).
+     */
+    suspend fun applySandboxAudioMicPolicyForPackage(
+        packageName: String,
+        userId: Int,
+        muted: Boolean
+    ): CommandResult {
+        if (userId <= 0) {
+            return CommandResult(-1, "", "Profil isolé requis (userId=$userId)")
+        }
+        val qPkg = shellQuote(packageName)
+        val audioMode = if (muted) "ignore" else "allow"
+        val micMode = if (muted) "ignore" else "default"
+        return exec(
+            "cmd appops set --user $userId $qPkg PLAY_AUDIO $audioMode; " +
+                "cmd appops set --user $userId $qPkg TAKE_AUDIO_FOCUS $audioMode; " +
+                "cmd appops set --user $userId $qPkg RECORD_AUDIO $micMode"
+        )
+    }
+
+    /**
+     * Applies the sandbox speaker + microphone mute policy to all apps present in the isolated
+     * sandbox profile (third-party sandbox packages + pinned drawer apps), strictly for --user <uid>.
+     * Returns Pair(appliedCount, errorMessageOrNull).
+     */
+    suspend fun applySandboxAudioMicPolicyAll(muted: Boolean): Pair<Int, String?> {
+        val ctx = appContext ?: return 0 to "Contexte indisponible"
+        if (shellService == null) return 0 to "Shizuku non connecté"
+        val userId = resolveExistingSandboxUserId()
+        if (userId <= 0) return 0 to null
+
+        val selfPkg = ctx.packageName
+        val packages = linkedSetOf<String>()
+        packages.addAll(listSandboxThirdPartyPackages(userId))
+        packages.addAll(AppConfig.getPinnedApps(ctx))
+        packages.remove(selfPkg)
+        if (packages.isEmpty()) return 0 to null
+
+        val audioMode = if (muted) "ignore" else "allow"
+        val micMode = if (muted) "ignore" else "default"
+        val quotedList = packages.joinToString(" ") { shellQuote(it) }
+        val cmd = "for p in $quotedList; do " +
+            "cmd appops set --user $userId \"\$p\" PLAY_AUDIO $audioMode 2>/dev/null; " +
+            "cmd appops set --user $userId \"\$p\" TAKE_AUDIO_FOCUS $audioMode 2>/dev/null; " +
+            "cmd appops set --user $userId \"\$p\" RECORD_AUDIO $micMode 2>/dev/null; " +
+            "done"
+        val res = exec(cmd)
+        return if (res.exitCode == 0) {
+            AppLogs.log(
+                if (muted) "Son & micro coupés dans le sandbox (${packages.size} app(s), userId=$userId)"
+                else "Son & micro réactivés dans le sandbox (${packages.size} app(s), userId=$userId)"
+            )
+            packages.size to null
+        } else {
+            val err = res.stderr.ifBlank { res.stdout }.trim().ifBlank { "Échec appops" }
+            0 to err
+        }
+    }
+
     suspend fun launchApp(packageName: String, displayId: Int): CommandResult {
         SandboxDisplayManager.upgradeToPrivilegedIfNeeded()
         val effectiveDisplayId = displayId
@@ -585,6 +646,9 @@ object ShizukuBridge {
             if (installRes.exitCode != 0) {
                 val installErr = installRes.stderr.ifBlank { installRes.stdout }.trim()
                 return CommandResult(-1, "", "Échec clonage dans le profil isolé (user $uid) : $installErr")
+            }
+            if (AppConfig.isSandboxAudioMicMuted(ctx)) {
+                applySandboxAudioMicPolicyForPackage(packageName, uid, muted = true)
             }
             uid
         } else {
@@ -675,6 +739,10 @@ object ShizukuBridge {
             if (installRes.exitCode != 0) {
                 val installErr = installRes.stderr.ifBlank { installRes.stdout }.trim()
                 return CommandResult(-1, "", "Échec clonage dans le profil isolé (user $uid) : $installErr")
+            }
+            val ctx = appContext
+            if (ctx != null && AppConfig.isSandboxAudioMicMuted(ctx)) {
+                applySandboxAudioMicPolicyForPackage(packageName, uid, muted = true)
             }
         }
         val parts = mutableListOf("am", "start", "--user", uid.toString(), "--display", "0", "-f", "0x10000000")

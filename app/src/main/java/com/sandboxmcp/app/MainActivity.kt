@@ -188,6 +188,33 @@ class MainActivity : AppCompatActivity() {
         binding.btnAutoUpdate.setOnClickListener {
             startAutoUpdate()
         }
+
+        binding.switchSandboxMute.isChecked = AppConfig.isSandboxAudioMicMuted(this)
+        binding.switchSandboxMute.setOnCheckedChangeListener { _, isChecked ->
+            AppConfig.setSandboxAudioMicMuted(this, isChecked)
+            if (!ShizukuBridge.isShellBound()) {
+                val msg = if (isChecked) {
+                    "Activé : sera appliqué au sandbox dès que Shizuku sera connecté"
+                } else {
+                    "Désactivé : sera appliqué dès que Shizuku sera connecté"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                return@setOnCheckedChangeListener
+            }
+            binding.switchSandboxMute.isEnabled = false
+            lifecycleScope.launch {
+                val (count, err) = withContext(Dispatchers.IO) {
+                    ShizukuBridge.applySandboxAudioMicPolicyAll(isChecked)
+                }
+                binding.switchSandboxMute.isEnabled = true
+                val msg = when {
+                    err != null -> "Erreur son/micro sandbox : $err"
+                    isChecked -> "Son & micro coupés dans le sandbox ($count app(s))"
+                    else -> "Son & micro réactivés dans le sandbox ($count app(s))"
+                }
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun startAutoUpdate() {
@@ -960,6 +987,11 @@ class MainActivity : AppCompatActivity() {
             }.collect { (shizuku, running, displayId) ->
                 if (shizuku.serviceBound && !wasShizukuBound) {
                     reloadAppDrawer()
+                    if (AppConfig.isSandboxAudioMicMuted(this@MainActivity)) {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            ShizukuBridge.applySandboxAudioMicPolicyAll(muted = true)
+                        }
+                    }
                 }
                 wasShizukuBound = shizuku.serviceBound
                 binding.tvShizukuStatus.text = shizuku.detail

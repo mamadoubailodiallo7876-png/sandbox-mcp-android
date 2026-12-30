@@ -404,6 +404,30 @@
                             android:text="Accès notifications : désactivé"
                             android:textColor="#94A3B8"
                             android:textSize="12sp" />
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginTop="12dp"
+                            android:layout_marginBottom="10dp"
+                            android:background="#334155" />
+
+                        <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:id="@+id/switchSandboxMute"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="Couper son &amp; micro du sandbox"
+                            android:textColor="#F8FAFC"
+                            android:textSize="14sp" />
+
+                        <TextView
+                            android:id="@+id/tvSandboxMuteHint"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="Coupe haut-parleur et micro uniquement dans le sandbox (sans affecter ton téléphone)."
+                            android:textColor="#94A3B8"
+                            android:textSize="12sp" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
