@@ -36,8 +36,6 @@ class ShellService() : IShellService.Stub() {
     private val sessionReaders = mutableMapOf<Int, ImageReader>()
     private var sessionHandlerThread: HandlerThread? = null
     private var sessionHandler: android.os.Handler? = null
-    private var uiAutoThread: HandlerThread? = null
-    private var persistentUiAutomation: UiAutomation? = null
     private val uiTreeLock = Any()
     
     private class ShellContextWrapper(base: Context) : ContextWrapper(base) {
@@ -51,9 +49,6 @@ class ShellService() : IShellService.Stub() {
     }
 
     override fun destroy() {
-        synchronized(uiTreeLock) {
-            disconnectPersistentUiAutomation()
-        }
         releaseVirtualDisplay()
         sessionDisplays.values.forEach { runCatching { it.release() } }
         sessionDisplays.clear()
@@ -94,25 +89,19 @@ class ShellService() : IShellService.Stub() {
         } catch (_: Throwable) {
             ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         } ?: return null
+        val flagOwnDisplayGroup = 1 shl 11
+        val flagAlwaysUnlocked = 1 shl 12
         val flagPublic = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
         val flagOwnContent = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
         val flagSupportsTouch = 1 shl 6
         val flagRotatesWithContent = 1 shl 7
         val flagDestroyOnRemoval = 1 shl 8
         val flagTrusted = 1 shl 10
-        val flagOwnDisplayGroup = 1 shl 11
-        val flagAlwaysUnlocked = 1 shl 12
-        val flagTouchFeedbackDisabled = 1 shl 13
 
-        val baseTrusted = flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted
-
-        // Note: Do NOT add VIRTUAL_DISPLAY_FLAG_OWN_FOCUS (1 shl 14) or STEAL_TOP_FOCUS_DISABLED (1 shl 16)
-        // — on Samsung One UI 7 they cause a black screen and empty accessibility tree on the virtual display.
         val flagCandidates = intArrayOf(
-            baseTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked or flagTouchFeedbackDisabled,
-            baseTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked,
-            baseTrusted or flagOwnDisplayGroup,
-            baseTrusted,
+            flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked,
+            flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted or flagOwnDisplayGroup,
+            flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted,
             flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent,
             flagPublic or flagOwnContent,
             flagOwnContent
@@ -127,31 +116,13 @@ class ShellService() : IShellService.Stub() {
                 }
                 vd?.release()
             } catch (t: Throwable) {
-                android.util.Log.w("ShellService", "VD failed flags=$flags: ${t.message}")
+               android.util.Log.w("ShellService", "VD failed flags=$flags: ${t.message}")
             }
         }
         return null
     }
 
     
-    private fun setDisplayImePolicyHide(displayId: Int) {
-        if (displayId <= 0) return
-        try {
-            val wmGlobal = Class.forName("android.view.WindowManagerGlobal")
-            val iwm = wmGlobal.getMethod("getWindowManagerService").invoke(null) ?: return
-            val method = iwm.javaClass.getMethod(
-                "setDisplayImePolicy",
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType
-            )
-            // WindowManager.DISPLAY_IME_POLICY_HIDE = 2:
-            // prevents apps on the virtual display from stealing or dismissing display 0's keyboard.
-            method.invoke(iwm, displayId, 2)
-        } catch (t: Throwable) {
-            android.util.Log.w("ShellService", "setDisplayImePolicyHide failed for displayId=$displayId: ${t.message}")
-        }
-    }
-
     @Synchronized
     override fun createVirtualDisplay(
         name: String,
@@ -164,12 +135,7 @@ class ShellService() : IShellService.Stub() {
         val targetSurface = surface ?: return -1
         val vd = createDisplayWithFlags(name, width, height, dpi, targetSurface) ?: return -1
         virtualDisplay = vd
-        val id = vd.display.displayId
-        setDisplayImePolicyHide(id)
-        synchronized(uiTreeLock) {
-            disconnectPersistentUiAutomation()
-        }
-        return id
+        return vd.display.displayId
     }
 
     @Synchronized
@@ -180,9 +146,6 @@ class ShellService() : IShellService.Stub() {
             // Ignore release errors
         } finally {
             virtualDisplay = null
-            synchronized(uiTreeLock) {
-                disconnectPersistentUiAutomation()
-            }
         }
     }
 
@@ -205,10 +168,6 @@ class ShellService() : IShellService.Stub() {
         if (id >= 0) {
             sessionDisplays[id] = vd!!
             sessionReaders[id] = reader
-            setDisplayImePolicyHide(id)
-            synchronized(uiTreeLock) {
-                disconnectPersistentUiAutomation()
-            }
         } else {
             runCatching { reader.close() }
         }
@@ -224,126 +183,93 @@ class ShellService() : IShellService.Stub() {
             // Ignore release errors
         }
     }
-
     private fun wakeDisplayIfNeeded(displayId: Int) {
-        val d = virtualDisplay?.display ?: return
+            val d = virtualDisplay?.display ?: return
         if (d.displayId == displayId && d.state != android.view.Display.STATE_ON) {
-            try {
-                ProcessBuilder("input", "-d", "$displayId", "keyevent", "224").start().waitFor(2, TimeUnit.SECONDS)
-                Thread.sleep(150)
-            } catch (_: Throwable) {
-            }
+                try { ProcessBuilder("input", "-d", "$displayId", "keyevent", "224").start().waitFor(2, TimeUnit.SECONDS); Thread.sleep(150) } catch (_: Throwable) {}
         }
     }
 
-    private fun getOrConnectUiAutomation(): UiAutomation {
-        persistentUiAutomation?.let { return it }
-        val thread = uiAutoThread?.takeIf { it.isAlive } ?: HandlerThread("SandboxUiAuto").apply {
-            start()
-            uiAutoThread = this
-        }
-        val connClass = Class.forName("android.app.UiAutomationConnection")
-        val iConnClass = Class.forName("android.app.IUiAutomationConnection")
-        val conn = connClass.getDeclaredConstructor().newInstance()
-        val ctor = UiAutomation::class.java.getDeclaredConstructor(Looper::class.java, iConnClass)
-        ctor.isAccessible = true
-        val ua = ctor.newInstance(thread.looper, conn) as UiAutomation
-
-        try {
-            UiAutomation::class.java.getMethod("connect", Int::class.javaPrimitiveType)
-                .invoke(ua, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
-        } catch (_: Throwable) {
-            UiAutomation::class.java.getMethod("connect").invoke(ua)
-        }
-
-        try {
-            val info = ua.serviceInfo
-            if (info != null) {
-                info.flags = info.flags or
-                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
-                    AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
-                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-                ua.serviceInfo = info
-            }
-        } catch (_: Throwable) {
-            // Continue with default serviceInfo
-        }
-
-        persistentUiAutomation = ua
-        return ua
-    }
-
-    private fun disconnectPersistentUiAutomation() {
-        val ua = persistentUiAutomation
-        persistentUiAutomation = null
-        if (ua != null) {
-            try {
-                UiAutomation::class.java.getMethod("disconnect").invoke(ua)
-            } catch (_: Throwable) {
-            }
-        }
-        uiAutoThread?.quitSafely()
-        uiAutoThread = null
-    }
-
-    private fun extractDisplayUi(ua: UiAutomation, displayId: Int): Pair<Int, JSONArray> {
-        val windows = ua.windowsOnAllDisplays?.get(displayId).orEmpty()
-        val elements = JSONArray()
-        val counter = IntArray(1)
-        for (win in windows) {
-            val root = try {
-                win.root
-            } catch (_: Throwable) {
-                null
-            } ?: continue
-            try {
-                collectNodes(root, elements, counter, 0)
-            } finally {
-                @Suppress("DEPRECATION")
-                try {
-                    root.recycle()
-                } catch (_: Throwable) {
-                }
-            }
-            if (counter[0] >= MAX_UI_NODES) break
-        }
-        return windows.size to elements
-    }
-
+    
     override fun dumpUiTreeForDisplay(displayId: Int): String {
-        synchronized(uiTreeLock) {
-            wakeDisplayIfNeeded(displayId)
-            val result = JSONObject()
-            result.put("displayId", displayId)
+              synchronized(uiTreeLock) {
+                  wakeDisplayIfNeeded(displayId)
+        val result = JSONObject()
+        result.put("displayId", displayId)
+        val thread = HandlerThread("SandboxUiAuto").apply { start() }
+        var uiAutomation: UiAutomation? = null
+        try {
+            val connClass = Class.forName("android.app.UiAutomationConnection")
+            val iConnClass = Class.forName("android.app.IUiAutomationConnection")
+            val conn = connClass.getDeclaredConstructor().newInstance()
+            val ctor = UiAutomation::class.java.getDeclaredConstructor(Looper::class.java, iConnClass)
+            ctor.isAccessible = true
+            val ua = ctor.newInstance(thread.looper, conn) as UiAutomation
+            uiAutomation = ua
+
             try {
-                var (windowCount, elements) = try {
-                    extractDisplayUi(getOrConnectUiAutomation(), displayId)
-                } catch (_: Throwable) {
-                    disconnectPersistentUiAutomation()
-                    extractDisplayUi(getOrConnectUiAutomation(), displayId)
-                }
-
-                // If persistent UiAutomation returned empty windows or zero elements
-                // (e.g. stale connection after new virtual display creation), reconnect and retry once.
-                if (windowCount == 0 || elements.length() == 0) {
-                    disconnectPersistentUiAutomation()
-                    Thread.sleep(100)
-                    val retry = extractDisplayUi(getOrConnectUiAutomation(), displayId)
-                    windowCount = retry.first
-                    elements = retry.second
-                }
-
-                result.put("ok", true)
-                result.put("windowCount", windowCount)
-                result.put("elements", elements)
-            } catch (t: Throwable) {
-                disconnectPersistentUiAutomation()
-                result.put("ok", false)
-                result.put("error", t.message ?: t.javaClass.simpleName)
-                result.put("elements", JSONArray())
+                UiAutomation::class.java.getMethod("connect", Int::class.javaPrimitiveType)
+                    .invoke(ua, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+            } catch (_: Throwable) {
+                UiAutomation::class.java.getMethod("connect").invoke(ua)
             }
-            return result.toString()
+
+            try {
+                val info = ua.serviceInfo
+                if (info != null) {
+                    @Suppress("DEPRECATION") info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or AccessibilityServiceInfo.FLAG_REQUEST_ENHANCED_WEB_ACCESSIBILITY
+                    ua.serviceInfo = info
+                }
+            } catch (_: Throwable) {
+                // Continue with default serviceInfo
+            }
+
+            var windows = ua.windowsOnAllDisplays?.get(displayId)
+            if (windows.isNullOrEmpty()) {
+                Thread.sleep(80)
+                windows = ua.windowsOnAllDisplays?.get(displayId)
+            }
+
+            val elements = JSONArray()
+            val windowList = windows.orEmpty()
+            val counter = IntArray(1)
+
+            for (win in windowList) {
+                val root = try {
+                    win.root
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                try {
+                    collectNodes(root, elements, counter, 0)
+                } finally {
+                    @Suppress("DEPRECATION")
+                    try {
+                        root.recycle()
+                    } catch (_: Throwable) {
+                    }
+                }
+                if (counter[0] >= MAX_UI_NODES) break
+            }
+
+            result.put("ok", true)
+            result.put("windowCount", windowList.size)
+            result.put("elements", elements)
+        } catch (t: Throwable) {
+            result.put("ok", false)
+            result.put("error", t.message ?: t.javaClass.simpleName)
+            result.put("elements", JSONArray())
+        } finally {
+            if (uiAutomation != null) {
+                try {
+                    UiAutomation::class.java.getMethod("disconnect").invoke(uiAutomation)
+                } catch (_: Throwable) {
+                }
+            }
+            thread.quitSafely()
         }
+        return result.toString()
+              }
     }
 
     private fun collectNodes(
@@ -516,7 +442,7 @@ class ShellService() : IShellService.Stub() {
         downTimeMs: Long,
         eventTimeMs: Long,
     ): Boolean {
-        val event = obtainMotionEvent(displayId, action, x, y, downTimeMs, eventTimeMs)
+        val event = android.view.MotionEvent.obtain(downTimeMs, eventTimeMs, action, x, y, 0)
         return try {
             event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
             val setDisplayId = event.javaClass.getMethod("setDisplayId", Int::class.javaPrimitiveType)
@@ -552,56 +478,8 @@ class ShellService() : IShellService.Stub() {
         }
     }
 
-    private fun obtainMotionEvent(
-        displayId: Int,
-        action: Int,
-        x: Float,
-        y: Float,
-        downTimeMs: Long,
-        eventTimeMs: Long,
-    ): android.view.MotionEvent {
-        if (displayId > 0) {
-            try {
-                val props = arrayOf(android.view.MotionEvent.PointerProperties().apply {
-                    id = 0
-                    toolType = android.view.MotionEvent.TOOL_TYPE_FINGER
-                })
-                val coords = arrayOf(android.view.MotionEvent.PointerCoords().apply {
-                    this.x = x
-                    this.y = y
-                    pressure = 1.0f
-                    size = 1.0f
-                })
-                return android.view.MotionEvent.obtain(
-                    downTimeMs,
-                    eventTimeMs,
-                    action,
-                    1,
-                    props,
-                    coords,
-                    0,
-                    0,
-                    1.0f,
-                    1.0f,
-                    0,
-                    0,
-                    android.view.InputDevice.SOURCE_TOUCHSCREEN,
-                    FLAG_NO_FOCUS_CHANGE
-                )
-            } catch (_: Throwable) {
-                // Fall back to simple MotionEvent.obtain
-            }
-        }
-        return android.view.MotionEvent.obtain(downTimeMs, eventTimeMs, action, x, y, 0)
-    }
-
     companion object {
         private const val MAX_UI_NODES = 400
         private const val MAX_EXEC_OUTPUT_BYTES = 256 * 1024
-        private val FLAG_NO_FOCUS_CHANGE: Int = try {
-            android.view.MotionEvent::class.java.getField("FLAG_NO_FOCUS_CHANGE").getInt(null)
-        } catch (_: Throwable) {
-            0x40
-        }
     }
 }
