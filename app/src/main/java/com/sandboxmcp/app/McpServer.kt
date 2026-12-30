@@ -1766,7 +1766,7 @@ class McpServer(private val context: Context) {
 
     companion object {
         private const val ACTIVE_PACKAGE_IDLE_TIMEOUT_MS = 20_000L
-        private const val AUTO_STOP_IDLE_TIMEOUT_MS = 5 * 60 * 1000L
+        private const val AUTO_STOP_IDLE_TIMEOUT_MS = 2 * 60 * 1000L
 
         private val lastPackageByDisplay = java.util.concurrent.ConcurrentHashMap<Int, String>()
         private val activeByDisplay = java.util.concurrent.ConcurrentHashMap<Int, String>()
@@ -1779,6 +1779,12 @@ class McpServer(private val context: Context) {
         }
         private val _activePackages = MutableStateFlow<Set<String>>(emptySet())
         val activePackages: StateFlow<Set<String>> = _activePackages.asStateFlow()
+
+        fun isPackageManagedByMcp(packageName: String): Boolean {
+            val task = autoStopTasksByPackage[packageName]
+            return (task != null && !task.isDone && !task.isCancelled) ||
+                _activePackages.value.contains(packageName)
+        }
 
         private fun publishActivePackages() {
             _activePackages.value = activeByDisplay.values.toSet()
@@ -1811,7 +1817,7 @@ class McpServer(private val context: Context) {
                                 ShizukuBridge.stopApp(packageName)
                             }
                             if (res.exitCode == 0) {
-                                AppLogs.log("Auto-fermeture après 5 min d'inactivité MCP : $packageName")
+                                AppLogs.log("Auto-fermeture après 2 min d'inactivité MCP : $packageName")
                             }
                         } catch (_: Throwable) {
                         }

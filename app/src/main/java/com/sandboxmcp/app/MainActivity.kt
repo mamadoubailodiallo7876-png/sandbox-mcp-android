@@ -292,7 +292,10 @@ class MainActivity : AppCompatActivity() {
             SandboxDisplayManager.clearLatestFrame()
             val pkgToStop = activePackageName
             activePackageName = null
-            if (!pkgToStop.isNullOrBlank() && ShizukuBridge.status.value.serviceBound) {
+            if (!pkgToStop.isNullOrBlank() &&
+                ShizukuBridge.status.value.serviceBound &&
+                !McpServer.isPackageManagedByMcp(pkgToStop)
+            ) {
                 kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
                     ShizukuBridge.stopApp(pkgToStop)
                 }
@@ -832,7 +835,6 @@ class MainActivity : AppCompatActivity() {
         if (AppConfig.isNativeLaunchMode(this)) {
             lifecycleScope.launch {
                 AppLogs.log("Lancement natif : ${app.label} → displayId=0")
-                McpServer.markPackageStopped(app.packageName)
                 val res = ShizukuBridge.launchApp(app.packageName, 0)
                 if (res.exitCode != 0) {
                     val err = res.stderr.ifBlank { res.stdout }.trim()
@@ -868,14 +870,16 @@ class MainActivity : AppCompatActivity() {
 
                 showScreen(Screen.DISPLAY)
 
-                // Ensure any previous app is stopped on the virtual display before launching the new one
+                // Ensure any previous non-MCP app is stopped on the virtual display before launching the new one
                 val prevPkg = activePackageName
-                if (!prevPkg.isNullOrBlank() && prevPkg != app.packageName) {
+                if (!prevPkg.isNullOrBlank() &&
+                    prevPkg != app.packageName &&
+                    !McpServer.isPackageManagedByMcp(prevPkg)
+                ) {
                     ShizukuBridge.stopApp(prevPkg)
                 }
 
                 AppLogs.log("Lancement isolé : ${app.label} → displayId=$displayId")
-                McpServer.markPackageStopped(app.packageName)
                 val res = ShizukuBridge.launchApp(app.packageName, displayId)
                 if (res.exitCode == 0) {
                     activePackageName = app.packageName
