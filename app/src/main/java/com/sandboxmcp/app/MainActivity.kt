@@ -108,6 +108,20 @@ class MainActivity : AppCompatActivity() {
         SandboxDisplayManager.isPreviewActive = false
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (currentScreen == Screen.DISPLAY && !isChangingConfigurations && !isLaunchingApp) {
+            showScreen(Screen.HOME)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (currentScreen == Screen.DISPLAY && !isChangingConfigurations && !isLaunchingApp) {
+            showScreen(Screen.HOME)
+        }
+    }
+
     private fun setupNavigation() {
         binding.btnAddApps.setOnClickListener { showAppPickerDialog()  }
         binding.btnLaunchModeToggle.setOnClickListener { toggleLaunchMode() }
@@ -279,7 +293,7 @@ class MainActivity : AppCompatActivity() {
             val pkgToStop = activePackageName
             activePackageName = null
             if (!pkgToStop.isNullOrBlank() && ShizukuBridge.status.value.serviceBound) {
-                lifecycleScope.launch(Dispatchers.IO) {
+                kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
                     ShizukuBridge.stopApp(pkgToStop)
                 }
             }
