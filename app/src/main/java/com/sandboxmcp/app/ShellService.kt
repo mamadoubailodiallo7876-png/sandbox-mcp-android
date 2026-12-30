@@ -172,6 +172,9 @@ class ShellService() : IShellService.Stub() {
         virtualDisplay = vd
         val id = vd.display.displayId
         setDisplayImePolicyHide(id)
+        synchronized(uiTreeLock) {
+            disconnectPersistentUiAutomation()
+        }
         return id
     }
 
@@ -183,6 +186,9 @@ class ShellService() : IShellService.Stub() {
             // Ignore release errors
         } finally {
             virtualDisplay = null
+            synchronized(uiTreeLock) {
+                disconnectPersistentUiAutomation()
+            }
         }
     }
 
@@ -206,6 +212,9 @@ class ShellService() : IShellService.Stub() {
             sessionDisplays[id] = vd!!
             sessionReaders[id] = reader
             setDisplayImePolicyHide(id)
+            synchronized(uiTreeLock) {
+                disconnectPersistentUiAutomation()
+            }
         } else {
             runCatching { reader.close() }
         }
@@ -258,6 +267,7 @@ class ShellService() : IShellService.Stub() {
             if (info != null) {
                 info.flags = info.flags or
                     AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                    AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
                     AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
                 ua.serviceInfo = info
             }
@@ -282,47 +292,55 @@ class ShellService() : IShellService.Stub() {
         uiAutoThread = null
     }
 
+    private fun extractDisplayUi(ua: UiAutomation, displayId: Int): Pair<Int, JSONArray> {
+        val windows = ua.windowsOnAllDisplays?.get(displayId).orEmpty()
+        val elements = JSONArray()
+        val counter = IntArray(1)
+        for (win in windows) {
+            val root = try {
+                win.root
+            } catch (_: Throwable) {
+                null
+            } ?: continue
+            try {
+                collectNodes(root, elements, counter, 0)
+            } finally {
+                @Suppress("DEPRECATION")
+                try {
+                    root.recycle()
+                } catch (_: Throwable) {
+                }
+            }
+            if (counter[0] >= MAX_UI_NODES) break
+        }
+        return windows.size to elements
+    }
+
     override fun dumpUiTreeForDisplay(displayId: Int): String {
         synchronized(uiTreeLock) {
             wakeDisplayIfNeeded(displayId)
             val result = JSONObject()
             result.put("displayId", displayId)
             try {
-                var windows = try {
-                    getOrConnectUiAutomation().windowsOnAllDisplays.get(displayId)
+                var (windowCount, elements) = try {
+                    extractDisplayUi(getOrConnectUiAutomation(), displayId)
                 } catch (_: Throwable) {
                     disconnectPersistentUiAutomation()
-                    getOrConnectUiAutomation().windowsOnAllDisplays.get(displayId)
-                }
-                if (windows.isNullOrEmpty()) {
-                    Thread.sleep(80)
-                    windows = getOrConnectUiAutomation().windowsOnAllDisplays.get(displayId)
+                    extractDisplayUi(getOrConnectUiAutomation(), displayId)
                 }
 
-                val elements = JSONArray()
-                val windowList = windows.orEmpty()
-                val counter = IntArray(1)
-
-                for (win in windowList) {
-                    val root = try {
-                        win.root
-                    } catch (_: Throwable) {
-                        null
-                    } ?: continue
-                    try {
-                        collectNodes(root, elements, counter, 0)
-                    } finally {
-                        @Suppress("DEPRECATION")
-                        try {
-                            root.recycle()
-                        } catch (_: Throwable) {
-                        }
-                    }
-                    if (counter[0] >= MAX_UI_NODES) break
+                // If persistent UiAutomation returned empty windows or zero elements
+                // (e.g. stale connection after new virtual display creation), reconnect and retry once.
+                if (windowCount == 0 || elements.length() == 0) {
+                    disconnectPersistentUiAutomation()
+                    Thread.sleep(100)
+                    val retry = extractDisplayUi(getOrConnectUiAutomation(), displayId)
+                    windowCount = retry.first
+                    elements = retry.second
                 }
 
                 result.put("ok", true)
-                result.put("windowCount", windowList.size)
+                result.put("windowCount", windowCount)
                 result.put("elements", elements)
             } catch (t: Throwable) {
                 disconnectPersistentUiAutomation()
