@@ -719,6 +719,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun removeAppFromDrawerAndProfile(app: InstalledAppItem) {
         AppConfig.removePinnedApp(this, app.packageName)
+        McpServer.markPackageStopped(app.packageName)
         AppLogs.log("Retiré du tiroir : ${app.label}")
         reloadAppDrawer()
         val uid = AppConfig.getSandboxUserId(this)
@@ -831,6 +832,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val res = ShizukuBridge.stopApp(app.packageName)
             if (res.exitCode == 0) {
+                McpServer.markPackageStopped(app.packageName)
                 if (activePackageName == app.packageName) {
                     activePackageName = null
                 }
@@ -889,6 +891,12 @@ class MainActivity : AppCompatActivity() {
     private fun observeState() {
         lifecycleScope.launch {
             RelayClient.state.collect { binding.tvRelayStatus.text = it }
+        }
+
+        lifecycleScope.launch {
+            McpServer.activePackages.collect { activePkgs ->
+                drawerAdapter.setActiveMcpPackages(activePkgs)
+            }
         }
 
         lifecycleScope.launch {

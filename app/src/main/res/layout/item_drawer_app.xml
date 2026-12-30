@@ -9,12 +9,26 @@
     android:orientation="vertical"
     android:padding="10dp">
 
-    <ImageView
-        android:id="@+id/ivAppIcon"
-        android:layout_width="54dp"
-        android:layout_height="54dp"
-        android:contentDescription="Icône de l'application"
-        android:scaleType="fitCenter" />
+    <FrameLayout
+        android:layout_width="58dp"
+        android:layout_height="58dp">
+
+        <ImageView
+            android:id="@+id/ivAppIcon"
+            android:layout_width="54dp"
+            android:layout_height="54dp"
+            android:layout_gravity="center"
+            android:contentDescription="Icône de l'application"
+            android:scaleType="fitCenter" />
+
+        <View
+            android:id="@+id/vMcpActiveDot"
+            android:layout_width="12dp"
+            android:layout_height="12dp"
+            android:layout_gravity="top|start"
+            android:background="@drawable/bg_mcp_active_dot"
+            android:visibility="gone" />
+    </FrameLayout>
 
     <TextView
         android:id="@+id/tvAppLabel"

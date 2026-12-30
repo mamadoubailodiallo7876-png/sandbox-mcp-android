@@ -3,6 +3,9 @@ package com.sandboxmcp.app
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -146,6 +149,7 @@ class McpServer(private val context: Context) {
         for (session in activeSessions) {
             ShizukuBridge.releaseSessionDisplaySync(session.displayId)
         }
+        clearAllActivePackages()
         running = false
         AppLogs.log("Moteur MCP arrêté")
     }
@@ -632,6 +636,7 @@ class McpServer(private val context: Context) {
                     val removed = sessions.remove(sid)
                         ?: return toolError(id, "Session '$sid' introuvable ou expirée.")
                     ShizukuBridge.releaseSessionDisplay(removed.displayId)
+                    clearDisplayActivePackage(removed.displayId)
                     textResult("Session '$sid' fermée (displayId=${removed.displayId}).")
                 }
 
@@ -682,6 +687,7 @@ class McpServer(private val context: Context) {
                     if (res.exitCode != 0) {
                         return toolError(id, formatCommandError(res))
                     }
+                    markDisplayActivePackage(displayId, pkg)
                     delay(450)
                     formatCommandSuccess(res, "Application '$pkg' lancée en arrière-plan sur displayId=$displayId")
                 }
@@ -698,6 +704,7 @@ class McpServer(private val context: Context) {
                     if (res.exitCode != 0) {
                         return toolError(id, formatCommandError(res))
                     }
+                    markPackageStopped(pkg)
                     formatCommandSuccess(res, "Application '$pkg' arrêtée.")
                 }
 
@@ -1503,6 +1510,7 @@ class McpServer(private val context: Context) {
             val removed = sessions.remove(sid)
             if (removed != null) {
                 ShizukuBridge.releaseSessionDisplay(removed.displayId)
+                clearDisplayActivePackage(removed.displayId)
             }
         }
     }
@@ -1748,6 +1756,48 @@ class McpServer(private val context: Context) {
         putJsonObject("error") {
             put("code", code)
             put("message", message)
+        }
+    }
+
+    companion object {
+        private val activeByDisplay = java.util.concurrent.ConcurrentHashMap<Int, String>()
+        private val _activePackages = MutableStateFlow<Set<String>>(emptySet())
+        val activePackages: StateFlow<Set<String>> = _activePackages.asStateFlow()
+
+        private fun publishActivePackages() {
+            _activePackages.value = activeByDisplay.values.toSet()
+        }
+
+        fun markDisplayActivePackage(displayId: Int, packageName: String) {
+            activeByDisplay[displayId] = packageName
+            publishActivePackages()
+        }
+
+        fun clearDisplayActivePackage(displayId: Int) {
+            if (activeByDisplay.remove(displayId) != null) {
+                publishActivePackages()
+            }
+        }
+
+        fun markPackageStopped(packageName: String) {
+            var changed = false
+            val it = activeByDisplay.entries.iterator()
+            while (it.hasNext()) {
+                if (it.next().value == packageName) {
+                    it.remove()
+                    changed = true
+                }
+            }
+            if (changed) {
+                publishActivePackages()
+            }
+        }
+
+        fun clearAllActivePackages() {
+            if (activeByDisplay.isNotEmpty() || _activePackages.value.isNotEmpty()) {
+                activeByDisplay.clear()
+                _activePackages.value = emptySet()
+            }
         }
     }
 }

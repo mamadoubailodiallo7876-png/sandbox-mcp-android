@@ -4,6 +4,8 @@ import android.graphics.drawable.Drawable
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.AlphaAnimation
+import android.view.animation.Animation
 import android.widget.CheckBox
 import android.widget.ImageView
 import android.widget.TextView
@@ -21,10 +23,17 @@ class DrawerAppAdapter(
 ) : RecyclerView.Adapter<DrawerAppAdapter.ViewHolder>() {
 
     private val items = mutableListOf<InstalledAppItem>()
+    private var activeMcpPackages: Set<String> = emptySet()
 
     fun submitList(newItems: List<InstalledAppItem>) {
         items.clear()
         items.addAll(newItems)
+        notifyDataSetChanged()
+    }
+
+    fun setActiveMcpPackages(packages: Set<String>) {
+        if (activeMcpPackages == packages) return
+        activeMcpPackages = packages
         notifyDataSetChanged()
     }
 
@@ -42,6 +51,21 @@ class DrawerAppAdapter(
         } else {
             holder.icon.setImageResource(android.R.drawable.sym_def_app_icon)
         }
+        val isMcpActive = item.packageName in activeMcpPackages
+        if (isMcpActive) {
+            holder.mcpDot.visibility = View.VISIBLE
+            if (holder.mcpDot.animation == null) {
+                val blink = AlphaAnimation(1.0f, 0.2f).apply {
+                    duration = 550L
+                    repeatMode = Animation.REVERSE
+                    repeatCount = Animation.INFINITE
+                }
+                holder.mcpDot.startAnimation(blink)
+            }
+        } else {
+            holder.mcpDot.clearAnimation()
+            holder.mcpDot.visibility = View.GONE
+        }
         holder.itemView.setOnClickListener { onClick(item) }
         holder.itemView.setOnLongClickListener {
             onLongClick(item, it)
@@ -49,10 +73,16 @@ class DrawerAppAdapter(
         }
     }
 
+    override fun onViewRecycled(holder: ViewHolder) {
+        holder.mcpDot.clearAnimation()
+        super.onViewRecycled(holder)
+    }
+
     override fun getItemCount(): Int = items.size
 
     class ViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         val icon: ImageView = view.findViewById(R.id.ivAppIcon)
+        val mcpDot: View = view.findViewById(R.id.vMcpActiveDot)
         val label: TextView = view.findViewById(R.id.tvAppLabel)
     }
 }
