@@ -818,6 +818,7 @@ class MainActivity : AppCompatActivity() {
         if (AppConfig.isNativeLaunchMode(this)) {
             lifecycleScope.launch {
                 AppLogs.log("Lancement natif : ${app.label} → displayId=0")
+                McpServer.markPackageStopped(app.packageName)
                 val res = ShizukuBridge.launchApp(app.packageName, 0)
                 if (res.exitCode != 0) {
                     val err = res.stderr.ifBlank { res.stdout }.trim()
@@ -860,6 +861,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 AppLogs.log("Lancement isolé : ${app.label} → displayId=$displayId")
+                McpServer.markPackageStopped(app.packageName)
                 val res = ShizukuBridge.launchApp(app.packageName, displayId)
                 if (res.exitCode == 0) {
                     activePackageName = app.packageName

@@ -1766,11 +1766,14 @@ class McpServer(private val context: Context) {
 
     companion object {
         private const val ACTIVE_PACKAGE_IDLE_TIMEOUT_MS = 20_000L
+        private const val AUTO_STOP_IDLE_TIMEOUT_MS = 5 * 60 * 1000L
 
         private val lastPackageByDisplay = java.util.concurrent.ConcurrentHashMap<Int, String>()
         private val activeByDisplay = java.util.concurrent.ConcurrentHashMap<Int, String>()
         private val expiryTasksByDisplay =
             java.util.concurrent.ConcurrentHashMap<Int, java.util.concurrent.ScheduledFuture<*>>()
+        private val autoStopTasksByPackage =
+            java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ScheduledFuture<*>>()
         private val activityScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "McpActivityExpiry").apply { isDaemon = true }
         }
@@ -1796,10 +1799,35 @@ class McpServer(private val context: Context) {
             expiryTasksByDisplay[displayId] = task
         }
 
+        private fun schedulePackageAutoStop(packageName: String) {
+            autoStopTasksByPackage.remove(packageName)?.cancel(false)
+            val task = activityScheduler.schedule(
+                {
+                    autoStopTasksByPackage.remove(packageName)
+                    markPackageStopped(packageName)
+                    if (ShizukuBridge.isShellBound()) {
+                        try {
+                            val res = kotlinx.coroutines.runBlocking {
+                                ShizukuBridge.stopApp(packageName)
+                            }
+                            if (res.exitCode == 0) {
+                                AppLogs.log("Auto-fermeture après 5 min d'inactivité MCP : $packageName")
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }
+                },
+                AUTO_STOP_IDLE_TIMEOUT_MS,
+                java.util.concurrent.TimeUnit.MILLISECONDS
+            )
+            autoStopTasksByPackage[packageName] = task
+        }
+
         fun markDisplayActivePackage(displayId: Int, packageName: String) {
             lastPackageByDisplay[displayId] = packageName
             activeByDisplay[displayId] = packageName
             scheduleDisplayExpiry(displayId)
+            schedulePackageAutoStop(packageName)
             publishActivePackages()
         }
 
@@ -1807,6 +1835,7 @@ class McpServer(private val context: Context) {
             val pkg = lastPackageByDisplay[displayId] ?: return
             val changed = activeByDisplay.put(displayId, pkg) != pkg
             scheduleDisplayExpiry(displayId)
+            schedulePackageAutoStop(pkg)
             if (changed) {
                 publishActivePackages()
             }
@@ -1821,6 +1850,7 @@ class McpServer(private val context: Context) {
         }
 
         fun markPackageStopped(packageName: String) {
+            autoStopTasksByPackage.remove(packageName)?.cancel(false)
             val lastIt = lastPackageByDisplay.entries.iterator()
             while (lastIt.hasNext()) {
                 val entry = lastIt.next()
@@ -1854,6 +1884,8 @@ class McpServer(private val context: Context) {
         }
 
         fun clearAllActivePackages() {
+            autoStopTasksByPackage.values.forEach { it.cancel(false) }
+            autoStopTasksByPackage.clear()
             lastPackageByDisplay.clear()
             clearActiveIndicators()
         }
