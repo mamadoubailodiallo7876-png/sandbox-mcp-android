@@ -94,19 +94,31 @@ class ShellService() : IShellService.Stub() {
         } catch (_: Throwable) {
             ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         } ?: return null
-        val flagOwnDisplayGroup = 1 shl 11
-        val flagAlwaysUnlocked = 1 shl 12
         val flagPublic = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
         val flagOwnContent = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
         val flagSupportsTouch = 1 shl 6
         val flagRotatesWithContent = 1 shl 7
         val flagDestroyOnRemoval = 1 shl 8
         val flagTrusted = 1 shl 10
+        val flagOwnDisplayGroup = 1 shl 11
+        val flagAlwaysUnlocked = 1 shl 12
+        val flagTouchFeedbackDisabled = 1 shl 13
+        // Android 14+ (API 34+): OWN_FOCUS + STEAL_TOP_FOCUS_DISABLED (both require TRUSTED)
+        // keep top focus & IME client bound to display 0 when apps launch or receive input on the virtual display.
+        val flagOwnFocus = 1 shl 14
+        val flagStealTopFocusDisabled = 1 shl 16
+
+        val baseTrusted = flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted
+        val focusIsolated = flagOwnFocus or flagStealTopFocusDisabled
 
         val flagCandidates = intArrayOf(
-            flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked,
-            flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted or flagOwnDisplayGroup,
-            flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval or flagTrusted,
+            baseTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked or flagTouchFeedbackDisabled or focusIsolated,
+            baseTrusted or flagOwnDisplayGroup or flagTouchFeedbackDisabled or focusIsolated,
+            baseTrusted or focusIsolated,
+            baseTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked or flagTouchFeedbackDisabled,
+            baseTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked,
+            baseTrusted or flagOwnDisplayGroup,
+            baseTrusted,
             flagPublic or flagOwnContent or flagSupportsTouch or flagRotatesWithContent,
             flagPublic or flagOwnContent,
             flagOwnContent
@@ -121,7 +133,7 @@ class ShellService() : IShellService.Stub() {
                 }
                 vd?.release()
             } catch (t: Throwable) {
-               android.util.Log.w("ShellService", "VD failed flags=$flags: ${t.message}")
+                android.util.Log.w("ShellService", "VD failed flags=$flags: ${t.message}")
             }
         }
         return null
@@ -492,7 +504,7 @@ class ShellService() : IShellService.Stub() {
         downTimeMs: Long,
         eventTimeMs: Long,
     ): Boolean {
-        val event = android.view.MotionEvent.obtain(downTimeMs, eventTimeMs, action, x, y, 0)
+        val event = obtainMotionEvent(displayId, action, x, y, downTimeMs, eventTimeMs)
         return try {
             event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
             val setDisplayId = event.javaClass.getMethod("setDisplayId", Int::class.javaPrimitiveType)
@@ -528,8 +540,56 @@ class ShellService() : IShellService.Stub() {
         }
     }
 
+    private fun obtainMotionEvent(
+        displayId: Int,
+        action: Int,
+        x: Float,
+        y: Float,
+        downTimeMs: Long,
+        eventTimeMs: Long,
+    ): android.view.MotionEvent {
+        if (displayId > 0) {
+            try {
+                val props = arrayOf(android.view.MotionEvent.PointerProperties().apply {
+                    id = 0
+                    toolType = android.view.MotionEvent.TOOL_TYPE_FINGER
+                })
+                val coords = arrayOf(android.view.MotionEvent.PointerCoords().apply {
+                    this.x = x
+                    this.y = y
+                    pressure = 1.0f
+                    size = 1.0f
+                })
+                return android.view.MotionEvent.obtain(
+                    downTimeMs,
+                    eventTimeMs,
+                    action,
+                    1,
+                    props,
+                    coords,
+                    0,
+                    0,
+                    1.0f,
+                    1.0f,
+                    0,
+                    0,
+                    android.view.InputDevice.SOURCE_TOUCHSCREEN,
+                    FLAG_NO_FOCUS_CHANGE
+                )
+            } catch (_: Throwable) {
+                // Fall back to simple MotionEvent.obtain
+            }
+        }
+        return android.view.MotionEvent.obtain(downTimeMs, eventTimeMs, action, x, y, 0)
+    }
+
     companion object {
         private const val MAX_UI_NODES = 400
         private const val MAX_EXEC_OUTPUT_BYTES = 256 * 1024
+        private val FLAG_NO_FOCUS_CHANGE: Int = try {
+            android.view.MotionEvent::class.java.getField("FLAG_NO_FOCUS_CHANGE").getInt(null)
+        } catch (_: Throwable) {
+            0x40
+        }
     }
 }
