@@ -138,7 +138,8 @@ class SandboxService : Service() {
             .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
             .setSilent(true)
             .setOnlyAlertOnce(true)
-            .setOngoing(true)
+            .setOngoing(false)
+            .setAutoCancel(false)
             .build()
         manager.notify(ACTIVITY_NOTIFICATION_ID, badgeNotification)
     }
@@ -160,15 +161,18 @@ class SandboxService : Service() {
         }
         manager.createNotificationChannel(channel)
 
+        runCatching { manager.deleteNotificationChannel("sandbox_mcp_activity_badge") }
         val activityChannel = NotificationChannel(
             ACTIVITY_CHANNEL_ID,
             "Activité MCP (Badge)",
-            NotificationManager.IMPORTANCE_LOW
+            NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
             description = "Affiche un point rouge sur l'icône SandboxMCP lorsqu'une appli est pilotée par le MCP"
             setShowBadge(true)
             setSound(null, null)
             enableVibration(false)
+            enableLights(true)
+            lightColor = 0xFFEF4444.toInt()
         }
         manager.createNotificationChannel(activityChannel)
     }
@@ -206,7 +210,7 @@ class SandboxService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "sandbox_mcp_channel"
-        private const val ACTIVITY_CHANNEL_ID = "sandbox_mcp_activity_badge"
+        private const val ACTIVITY_CHANNEL_ID = "sandbox_mcp_activity_badge_v2"
         private const val NOTIFICATION_ID = 4201
         private const val ACTIVITY_NOTIFICATION_ID = 4202
         const val ACTION_START = "com.sandboxmcp.app.ACTION_START"
