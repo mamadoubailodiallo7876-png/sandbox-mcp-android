@@ -62,4 +62,10 @@ interface IShellService {
      * Returns true on success, false if unavailable/denied.
      */
     boolean injectMotionEvent(int displayId, int action, float x, float y, long downTimeMs, long eventTimeMs) = 10;
+
+    /**
+     * Inject a KeyEvent (DOWN + UP) directly into the given displayId without spawning `input`.
+     * Returns true on success, false if unavailable/denied.
+     */
+    boolean injectKeyEvent(int displayId, int keyCode) = 11;
 }

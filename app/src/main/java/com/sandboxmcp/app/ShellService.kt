@@ -434,6 +434,48 @@ class ShellService() : IShellService.Stub() {
         }
     }
 
+    @Volatile
+    private var cachedInputManager: Any? = null
+    @Volatile
+    private var cachedInjectInputMethod: java.lang.reflect.Method? = null
+
+    private fun injectInputEventOnDisplay(event: android.view.InputEvent, displayId: Int): Boolean {
+        val setDisplayId = event.javaClass.getMethod("setDisplayId", Int::class.javaPrimitiveType)
+        setDisplayId.invoke(event, displayId)
+
+        val cachedIm = cachedInputManager
+        val cachedMethod = cachedInjectInputMethod
+        if (cachedIm != null && cachedMethod != null) {
+            val res = cachedMethod.invoke(cachedIm, event, 0)
+            if (res is Boolean) return res
+        }
+
+        val candidateClasses = listOf(
+            "android.hardware.input.InputManagerGlobal",
+            "android.hardware.input.InputManager"
+        )
+        for (className in candidateClasses) {
+            try {
+                val imClass = Class.forName(className)
+                val im = imClass.getMethod("getInstance").invoke(null) ?: continue
+                val injectMethod = imClass.getMethod(
+                    "injectInputEvent",
+                    android.view.InputEvent::class.java,
+                    Int::class.javaPrimitiveType,
+                )
+                val result = injectMethod.invoke(im, event, 0)
+                if (result is Boolean) {
+                    cachedInputManager = im
+                    cachedInjectInputMethod = injectMethod
+                    return result
+                }
+            } catch (_: Throwable) {
+                // Try next fallback class (Android 14+ uses InputManagerGlobal)
+            }
+        }
+        return false
+    }
+
     override fun injectMotionEvent(
         displayId: Int,
         action: Int,
@@ -445,36 +487,47 @@ class ShellService() : IShellService.Stub() {
         val event = android.view.MotionEvent.obtain(downTimeMs, eventTimeMs, action, x, y, 0)
         return try {
             event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
-            val setDisplayId = event.javaClass.getMethod("setDisplayId", Int::class.javaPrimitiveType)
-            setDisplayId.invoke(event, displayId)
-
-            val candidateClasses = listOf(
-                "android.hardware.input.InputManagerGlobal",
-                "android.hardware.input.InputManager"
-            )
-            for (className in candidateClasses) {
-                try {
-                    val imClass = Class.forName(className)
-                    val im = imClass.getMethod("getInstance").invoke(null) ?: continue
-                    val injectMethod = imClass.getMethod(
-                        "injectInputEvent",
-                        android.view.InputEvent::class.java,
-                        Int::class.javaPrimitiveType,
-                    )
-                    val result = injectMethod.invoke(im, event, 0)
-                    if (result is Boolean) {
-                        return result
-                    }
-                } catch (_: Throwable) {
-                    // Try next fallback class (Android 14+ uses InputManagerGlobal)
-                }
-            }
-            false
+            injectInputEventOnDisplay(event, displayId)
         } catch (t: Throwable) {
             android.util.Log.w("ShellService", "injectMotionEvent failed for displayId=$displayId", t)
             false
         } finally {
             event.recycle()
+        }
+    }
+
+    override fun injectKeyEvent(displayId: Int, keyCode: Int): Boolean {
+        if (keyCode <= 0) return false
+        return try {
+            val now = android.os.SystemClock.uptimeMillis()
+            val down = android.view.KeyEvent(
+                now,
+                now,
+                android.view.KeyEvent.ACTION_DOWN,
+                keyCode,
+                0,
+                0,
+                android.view.KeyCharacterMap.VIRTUAL_KEYBOARD,
+                0,
+                0,
+                android.view.InputDevice.SOURCE_KEYBOARD
+            )
+            val up = android.view.KeyEvent(
+                now,
+                now + 15L,
+                android.view.KeyEvent.ACTION_UP,
+                keyCode,
+                0,
+                0,
+                android.view.KeyCharacterMap.VIRTUAL_KEYBOARD,
+                0,
+                0,
+                android.view.InputDevice.SOURCE_KEYBOARD
+            )
+            injectInputEventOnDisplay(down, displayId) && injectInputEventOnDisplay(up, displayId)
+        } catch (t: Throwable) {
+            android.util.Log.w("ShellService", "injectKeyEvent failed for displayId=$displayId keyCode=$keyCode", t)
+            false
         }
     }
 

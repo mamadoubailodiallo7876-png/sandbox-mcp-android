@@ -902,7 +902,11 @@ object ShizukuBridge {
                 }
                 if (copied && ctx != null) {
                     try {
-                        val pasteResult = exec("input -d $displayId keyevent 279")
+                        val pasteResult = if (injectKeyEvent(displayId, android.view.KeyEvent.KEYCODE_PASTE)) {
+                            CommandResult(0, "injected", "")
+                        } else {
+                            exec("input -d $displayId keyevent 279")
+                        }
                         delay(120)
                         return pasteResult
                     } finally {
@@ -938,7 +942,11 @@ object ShizukuBridge {
                     lastResult = exec("input -d $displayId text ${shellQuote(line.replace(" ", "%s"))}")
                 }
                 if (i < lines.lastIndex) {
-                    lastResult = exec("input -d $displayId keyevent 66")
+                    lastResult = if (injectKeyEvent(displayId, android.view.KeyEvent.KEYCODE_ENTER)) {
+                        CommandResult(0, "injected", "")
+                    } else {
+                        exec("input -d $displayId keyevent 66")
+                    }
                 }
             }
             return lastResult
@@ -949,9 +957,22 @@ object ShizukuBridge {
         return exec("input -d $displayId text ${shellQuote(encoded)}")
     }
 
+    fun injectKeyEvent(displayId: Int, keyCode: Int): Boolean {
+        return try {
+            shellService?.injectKeyEvent(displayId, keyCode) ?: false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     suspend fun pressKey(key: String, displayId: Int): CommandResult {
         val keyCode = SecurityValidators.validateKeyInput(key)
             ?: return CommandResult(-1, "", "Touche invalide: $key")
+        val numericCode = keyCode.toIntOrNull()
+            ?: android.view.KeyEvent.keyCodeFromString(keyCode)
+        if (numericCode > 0 && injectKeyEvent(displayId, numericCode)) {
+            return CommandResult(0, "injected", "")
+        }
         return exec("input -d $displayId keyevent ${shellQuote(keyCode)}")
     }
 
