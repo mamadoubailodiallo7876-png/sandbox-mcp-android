@@ -1660,6 +1660,9 @@ class McpServer(private val context: Context) {
                     if (AppConfig.isSandboxAudioMicMuted(context)) {
                         ShizukuBridge.applySandboxAudioMicPolicyForPackage(pkg, uid, muted = true)
                     }
+                    if (AppConfig.isSandboxCameraDisabled(context)) {
+                        ShizukuBridge.applySandboxCameraPolicyForPackage(pkg, uid, disabled = true)
+                    }
 
                     val qPkg = SecurityValidators.shellQuote(pkg)
                     val qMime = SecurityValidators.shellQuote(resolvedMime)

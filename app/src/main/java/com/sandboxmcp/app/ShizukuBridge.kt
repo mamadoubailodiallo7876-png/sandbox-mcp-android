@@ -660,6 +660,59 @@ object ShizukuBridge {
         }
     }
 
+    /**
+     * Disables or re-enables front and rear cameras (CAMERA appop) strictly for a single package
+     * inside the isolated sandbox profile (never user 0).
+     */
+    suspend fun applySandboxCameraPolicyForPackage(
+        packageName: String,
+        userId: Int,
+        disabled: Boolean
+    ): CommandResult {
+        if (userId <= 0) {
+            return CommandResult(-1, "", "Profil isolé requis (userId=$userId)")
+        }
+        val qPkg = shellQuote(packageName)
+        val camMode = if (disabled) "ignore" else "default"
+        return exec("cmd appops set --user $userId $qPkg CAMERA $camMode")
+    }
+
+    /**
+     * Applies the sandbox camera disable policy to all apps present in the isolated sandbox
+     * profile (third-party sandbox packages + pinned drawer apps), strictly for --user <uid>.
+     * Returns Pair(appliedCount, errorMessageOrNull).
+     */
+    suspend fun applySandboxCameraPolicyAll(disabled: Boolean): Pair<Int, String?> {
+        val ctx = appContext ?: return 0 to "Contexte indisponible"
+        if (shellService == null) return 0 to "Shizuku non connecté"
+        val userId = resolveExistingSandboxUserId()
+        if (userId <= 0) return 0 to null
+
+        val selfPkg = ctx.packageName
+        val packages = linkedSetOf<String>()
+        packages.addAll(listSandboxThirdPartyPackages(userId))
+        packages.addAll(AppConfig.getPinnedApps(ctx))
+        packages.remove(selfPkg)
+        if (packages.isEmpty()) return 0 to null
+
+        val camMode = if (disabled) "ignore" else "default"
+        val quotedList = packages.joinToString(" ") { shellQuote(it) }
+        val cmd = "for p in $quotedList; do " +
+            "cmd appops set --user $userId \"\$p\" CAMERA $camMode 2>/dev/null; " +
+            "done"
+        val res = exec(cmd)
+        return if (res.exitCode == 0) {
+            AppLogs.log(
+                if (disabled) "Caméras désactivées dans le sandbox (${packages.size} app(s), userId=$userId)"
+                else "Caméras réactivées dans le sandbox (${packages.size} app(s), userId=$userId)"
+            )
+            packages.size to null
+        } else {
+            val err = res.stderr.ifBlank { res.stdout }.trim().ifBlank { "Échec appops" }
+            0 to err
+        }
+    }
+
     suspend fun launchApp(packageName: String, displayId: Int): CommandResult {
         SandboxDisplayManager.upgradeToPrivilegedIfNeeded()
         val effectiveDisplayId = displayId
@@ -679,6 +732,9 @@ object ShizukuBridge {
             }
             if (ctx != null && AppConfig.isSandboxAudioMicMuted(ctx)) {
                 applySandboxAudioMicPolicyForPackage(packageName, uid, muted = true)
+            }
+            if (ctx != null && AppConfig.isSandboxCameraDisabled(ctx)) {
+                applySandboxCameraPolicyForPackage(packageName, uid, disabled = true)
             }
             uid
         } else {
@@ -779,6 +835,9 @@ object ShizukuBridge {
             val ctx = appContext
             if (ctx != null && AppConfig.isSandboxAudioMicMuted(ctx)) {
                 applySandboxAudioMicPolicyForPackage(packageName, uid, muted = true)
+            }
+            if (ctx != null && AppConfig.isSandboxCameraDisabled(ctx)) {
+                applySandboxCameraPolicyForPackage(packageName, uid, disabled = true)
             }
         }
         val parts = mutableListOf("am", "start", "--user", uid.toString(), "--display", "0", "-f", "0x10000000")

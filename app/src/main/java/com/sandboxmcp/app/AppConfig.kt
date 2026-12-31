@@ -17,6 +17,7 @@ object AppConfig {
     private const val KEY_RELAY_URL = "relay_base_url"
     private const val KEY_NATIVE_LAUNCH_MODE = "native_launch_mode"
     private const val KEY_SANDBOX_AV_MUTED = "sandbox_audio_mic_muted"
+    private const val KEY_SANDBOX_CAMERA_DISABLED = "sandbox_camera_disabled"
 
     const val DEFAULT_WIDTH = 540
     const val DEFAULT_HEIGHT = 1280
@@ -117,6 +118,13 @@ object AppConfig {
 
     fun setSandboxAudioMicMuted(context: Context, muted: Boolean) {
         prefs(context).edit().putBoolean(KEY_SANDBOX_AV_MUTED, muted).apply()
+    }
+
+    fun isSandboxCameraDisabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SANDBOX_CAMERA_DISABLED, false)
+
+    fun setSandboxCameraDisabled(context: Context, disabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SANDBOX_CAMERA_DISABLED, disabled).apply()
     }
 
     fun getRelayBaseUrl(context: Context): String {

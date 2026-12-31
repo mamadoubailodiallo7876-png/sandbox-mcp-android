@@ -229,6 +229,33 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
             }
         }
+
+        binding.switchSandboxCamera.isChecked = AppConfig.isSandboxCameraDisabled(this)
+        binding.switchSandboxCamera.setOnCheckedChangeListener { _, isChecked ->
+            AppConfig.setSandboxCameraDisabled(this, isChecked)
+            if (!ShizukuBridge.isShellBound()) {
+                val msg = if (isChecked) {
+                    "Activé : caméras bloquées dans le sandbox dès que Shizuku sera connecté"
+                } else {
+                    "Désactivé : sera appliqué dès que Shizuku sera connecté"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                return@setOnCheckedChangeListener
+            }
+            binding.switchSandboxCamera.isEnabled = false
+            lifecycleScope.launch {
+                val (count, err) = withContext(Dispatchers.IO) {
+                    ShizukuBridge.applySandboxCameraPolicyAll(isChecked)
+                }
+                binding.switchSandboxCamera.isEnabled = true
+                val msg = when {
+                    err != null -> "Erreur caméras sandbox : $err"
+                    isChecked -> "Caméras désactivées dans le sandbox ($count app(s))"
+                    else -> "Caméras réactivées dans le sandbox ($count app(s))"
+                }
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun startAutoUpdate() {
@@ -1010,6 +1037,11 @@ class MainActivity : AppCompatActivity() {
                     if (AppConfig.isSandboxAudioMicMuted(this@MainActivity)) {
                         lifecycleScope.launch(Dispatchers.IO) {
                             ShizukuBridge.applySandboxAudioMicPolicyAll(muted = true)
+                        }
+                    }
+                    if (AppConfig.isSandboxCameraDisabled(this@MainActivity)) {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            ShizukuBridge.applySandboxCameraPolicyAll(disabled = true)
                         }
                     }
                 }
