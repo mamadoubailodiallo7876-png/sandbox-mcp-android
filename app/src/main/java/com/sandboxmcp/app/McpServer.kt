@@ -1553,7 +1553,7 @@ class McpServer(private val context: Context) {
                     if (actRes.exitCode == 0) {
                         val lines = actRes.stdout.lines()
                         var inTargetDisplay = false
-                        val compRegex = Regex("""([a-zA-Z0-9._]+)/([a-zA-Z0-9.$_]+)""")
+                        val compRegex = Regex("([a-zA-Z0-9._]+)/([a-zA-Z0-9.\$_]+)")
                         for (rawLine in lines) {
                             val trimmed = rawLine.trim()
                             if (trimmed.startsWith("Display #")) {
