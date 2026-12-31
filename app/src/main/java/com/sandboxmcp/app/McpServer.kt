@@ -1561,14 +1561,21 @@ class McpServer(private val context: Context) {
                     val (displayId, displayErr) = resolveDisplayId(args)
                     if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val uid = AppConfig.getSandboxUserId(context)
-                    val actRes = ShizukuBridge.exec("dumpsys activity activities")
+                    val actRes = ShizukuBridge.exec(
+                        "dumpsys activity activities | grep -E 'Display #|topResumedActivity=|mResumedActivity:|ResumedActivity:'; " +
+                            "echo '__IME__'; " +
+                            "dumpsys input_method | grep -E 'mInputShown=|mIsInputViewShown=' | head -n 4"
+                    )
                     var packageName = ""
                     var activity = ""
+                    var keyboardVisible = false
                     if (actRes.exitCode == 0) {
-                        val lines = actRes.stdout.lines()
+                        val parts = actRes.stdout.split("__IME__", limit = 2)
+                        val actOut = parts.getOrElse(0) { "" }
+                        val imeOut = parts.getOrElse(1) { "" }
                         var inTargetDisplay = false
                         val compRegex = Regex("([a-zA-Z0-9._]+)/([a-zA-Z0-9.\$_]+)")
-                        for (rawLine in lines) {
+                        for (rawLine in actOut.lineSequence()) {
                             val trimmed = rawLine.trim()
                             if (trimmed.startsWith("Display #")) {
                                 inTargetDisplay = trimmed.startsWith("Display #$displayId ") ||
@@ -1590,10 +1597,9 @@ class McpServer(private val context: Context) {
                                 }
                             }
                         }
+                        keyboardVisible = imeOut.contains("mInputShown=true") ||
+                            imeOut.contains("mIsInputViewShown=true")
                     }
-                    val imeRes = ShizukuBridge.exec("dumpsys input_method | grep -E 'mInputShown=|mIsInputViewShown=' | head -n 4")
-                    val keyboardVisible = imeRes.stdout.contains("mInputShown=true") ||
-                        imeRes.stdout.contains("mIsInputViewShown=true")
                     val out = buildJsonObject {
                         put("ok", true)
                         put("displayId", displayId)
