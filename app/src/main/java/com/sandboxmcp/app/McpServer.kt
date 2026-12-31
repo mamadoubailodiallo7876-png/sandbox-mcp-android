@@ -245,7 +245,7 @@ class McpServer(private val context: Context) {
             }
         }, readOnly = true))
 
-        add(toolDef("tap", "Simule un clic sur l'écran virtuel caché aux coordonnées (x, y).", buildJsonObject {
+        add(toolDef("tap", "Simule un clic sur l'écran virtuel caché aux coordonnées (x, y). Peut renvoyer directement le nouvel arbre UI si return_ui=true.", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
                 putJsonObject("session_id") {
@@ -254,6 +254,14 @@ class McpServer(private val context: Context) {
                 }
                 putJsonObject("x") { put("type", "integer") }
                 putJsonObject("y") { put("type", "integer") }
+                putJsonObject("return_ui") {
+                    put("type", "boolean")
+                    put("description", "Si true, attend wait_ms puis renvoie directement le nouvel arbre UI (évite un second appel).")
+                }
+                putJsonObject("wait_ms") {
+                    put("type", "integer")
+                    put("description", "Délai avant lecture UI quand return_ui=true (défaut: 400, 100..3000 ms).")
+                }
             }
             putJsonArray("required") {
                 add(JsonPrimitive("x"))
@@ -281,7 +289,7 @@ class McpServer(private val context: Context) {
             }
         }))
 
-        add(toolDef("tap_text", "Clique sur un élément visible de l'écran virtuel par texte, contentDesc ou resourceId (sans avoir à calculer les coordonnées).", buildJsonObject {
+        add(toolDef("tap_text", "Clique sur un élément visible de l'écran virtuel par texte, contentDesc ou resourceId. Peut renvoyer directement le nouvel arbre UI si return_ui=true.", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
                 putJsonObject("session_id") {
@@ -300,11 +308,19 @@ class McpServer(private val context: Context) {
                     put("type", "integer")
                     put("description", "Index de l'élément à cliquer si plusieurs résultats (défaut: 0).")
                 }
+                putJsonObject("return_ui") {
+                    put("type", "boolean")
+                    put("description", "Si true, attend wait_ms puis renvoie directement le nouvel arbre UI (évite un second appel).")
+                }
+                putJsonObject("wait_ms") {
+                    put("type", "integer")
+                    put("description", "Délai avant lecture UI quand return_ui=true (défaut: 400, 100..3000 ms).")
+                }
             }
             putJsonArray("required") { add(JsonPrimitive("query")) }
         }))
 
-        add(toolDef("wait_for", "Attend qu'un élément correspondant à query (texte, contentDesc ou resourceId) apparaisse sur l'écran virtuel.", buildJsonObject {
+        add(toolDef("wait_for", "Attend qu'un élément correspondant à query apparaisse (mode='appear') ou disparaisse (mode='disappear') sur l'écran virtuel.", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
                 putJsonObject("session_id") {
@@ -313,15 +329,23 @@ class McpServer(private val context: Context) {
                 }
                 putJsonObject("query") {
                     put("type", "string")
-                    put("description", "Texte, contentDesc ou resourceId à attendre.")
+                    put("description", "Texte, contentDesc ou resourceId à surveiller.")
+                }
+                putJsonObject("mode") {
+                    put("type", "string")
+                    put("description", "'appear' (défaut) pour attendre l'apparition, ou 'disappear' pour attendre la disparition.")
                 }
                 putJsonObject("timeout_ms") {
                     put("type", "integer")
-                    put("description", "Délai maximal d'attente en millisecondes (défaut: 5000, max: 20000).")
+                    put("description", "Délai maximal d'attente en millisecondes (défaut: 5000, max: 60000).")
                 }
                 putJsonObject("exact") {
                     put("type", "boolean")
                     put("description", "Correspondance exacte (insensible à la casse) si true (défaut: false).")
+                }
+                putJsonObject("return_ui") {
+                    put("type", "boolean")
+                    put("description", "Si true, inclut l'arbre UI complet dès que la condition est remplie.")
                 }
             }
             putJsonArray("required") { add(JsonPrimitive("query")) }
@@ -594,6 +618,42 @@ class McpServer(private val context: Context) {
                 add(JsonPrimitive("uri"))
             }
         }, readOnly = true))
+
+        add(toolDef("get_foreground_app", "Retourne le package et l'activité actuellement au premier plan sur l'écran virtuel du sandbox ainsi que l'état du clavier.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("session_id") {
+                    put("type", "string")
+                    put("description", "ID de session optionnel (défaut: écran principal).")
+                }
+            }
+        }, readOnly = true))
+
+        add(toolDef("share_file_to_app", "Partage directement un fichier MediaStore du sandbox (content://media/external/...) vers une application épinglée (ex. TikTok, YouTube, CapCut) via ACTION_SEND sur l'écran virtuel.", buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("session_id") {
+                    put("type", "string")
+                    put("description", "ID de session optionnel (défaut: écran principal).")
+                }
+                putJsonObject("uri") {
+                    put("type", "string")
+                    put("description", "URI MediaStore du fichier dans le sandbox (ex. content://media/external/video/media/123, obtenue via list_sandbox_files).")
+                }
+                putJsonObject("package_name") {
+                    put("type", "string")
+                    put("description", "Nom de package de l'application cible épinglée dans le tiroir (ex. com.zhiliaoapp.musically, com.google.android.youtube, com.lemon.lvoverseas).")
+                }
+                putJsonObject("mime_type") {
+                    put("type", "string")
+                    put("description", "Type MIME optionnel (ex. video/mp4, image/jpeg). Auto-détecté depuis MediaStore si omis.")
+                }
+            }
+            putJsonArray("required") {
+                add(JsonPrimitive("uri"))
+                add(JsonPrimitive("package_name"))
+            }
+        }))
     }
 
     private suspend fun handleToolCall(id: JsonElement?, params: JsonObject?): JsonObject {
@@ -760,13 +820,26 @@ class McpServer(private val context: Context) {
                     val x = args["x"]?.jsonPrimitive?.intOrNull
                     val y = args["y"]?.jsonPrimitive?.intOrNull
                     if (x == null || y == null) return rpcError(id, -32602, "x et y requis")
+                    val returnUi = args["return_ui"]?.jsonPrimitive?.booleanOrNull ?: false
+                    val waitMs = (args["wait_ms"]?.jsonPrimitive?.intOrNull ?: 400).coerceIn(100, 3000)
                     val (displayId, displayErr) = resolveDisplayId(args)
                     if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val res = ShizukuBridge.tap(x, y, displayId)
                     if (res.exitCode != 0) {
                         return toolError(id, formatCommandError(res))
                     }
-                    formatCommandSuccess(res, "Tap effectué à ($x, $y) sur displayId=$displayId")
+                    if (returnUi) {
+                        delay(waitMs.toLong())
+                        val uiTree = ShizukuBridge.dumpUiTree(displayId)
+                        textResult(buildJsonObject {
+                            put("ok", true)
+                            put("action", "Tap effectué à ($x, $y) sur displayId=$displayId")
+                            put("displayId", displayId)
+                            put("ui", uiTree)
+                        }.toString())
+                    } else {
+                        formatCommandSuccess(res, "Tap effectué à ($x, $y) sur displayId=$displayId")
+                    }
                 }
 
                 "long_press" -> {
@@ -788,6 +861,8 @@ class McpServer(private val context: Context) {
                     if (query.isNullOrEmpty()) return rpcError(id, -32602, "query requis")
                     val exact = args["exact"]?.jsonPrimitive?.booleanOrNull ?: false
                     val index = args["index"]?.jsonPrimitive?.intOrNull ?: 0
+                    val returnUi = args["return_ui"]?.jsonPrimitive?.booleanOrNull ?: false
+                    val waitMs = (args["wait_ms"]?.jsonPrimitive?.intOrNull ?: 400).coerceIn(100, 3000)
                     if (index < 0) return toolError(id, "index doit être >= 0.")
                     val (displayId, displayErr) = resolveDisplayId(args)
                     if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
@@ -812,43 +887,62 @@ class McpServer(private val context: Context) {
                     if (res.exitCode != 0) {
                         return toolError(id, formatCommandError(res))
                     }
-                    formatCommandSuccess(res, "Tap effectué sur '$label' à ($x, $y) sur displayId=$displayId")
+                    if (returnUi) {
+                        delay(waitMs.toLong())
+                        val uiTree = ShizukuBridge.dumpUiTree(displayId)
+                        textResult(buildJsonObject {
+                            put("ok", true)
+                            put("action", "Tap effectué sur '$label' à ($x, $y) sur displayId=$displayId")
+                            put("displayId", displayId)
+                            put("ui", uiTree)
+                        }.toString())
+                    } else {
+                        formatCommandSuccess(res, "Tap effectué sur '$label' à ($x, $y) sur displayId=$displayId")
+                    }
                 }
 
                 "wait_for" -> {
                     val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim()
                     if (query.isNullOrEmpty()) return rpcError(id, -32602, "query requis")
-                    val timeoutMs = (args["timeout_ms"]?.jsonPrimitive?.intOrNull ?: 5000).coerceIn(500, 20000)
+                    val mode = args["mode"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase() ?: "appear"
+                    if (mode != "appear" && mode != "disappear") {
+                        return rpcError(id, -32602, "mode doit être 'appear' ou 'disappear'")
+                    }
+                    val timeoutMs = (args["timeout_ms"]?.jsonPrimitive?.intOrNull ?: 5000).coerceIn(500, 60000)
                     val exact = args["exact"]?.jsonPrimitive?.booleanOrNull ?: false
+                    val returnUi = args["return_ui"]?.jsonPrimitive?.booleanOrNull ?: false
                     val (displayId, displayErr) = resolveDisplayId(args)
                     if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
                     val startTime = System.currentTimeMillis()
                     var matchedEl: JSONObject? = null
+                    var satisfied = false
                     var elapsedMs = 0L
                     while (true) {
                         val (matches, err) = findUiElements(displayId, query, exact)
                         elapsedMs = System.currentTimeMillis() - startTime
                         if (err != null) return toolError(id, err)
-                        if (matches.isNotEmpty()) {
+                        if (mode == "appear" && matches.isNotEmpty()) {
                             matchedEl = matches.first()
+                            satisfied = true
+                            break
+                        }
+                        if (mode == "disappear" && matches.isEmpty()) {
+                            satisfied = true
                             break
                         }
                         if (elapsedMs >= timeoutMs) break
-                        delay(1000)
+                        delay(600)
                     }
-                    if (matchedEl != null) {
-                        textResult(buildJsonObject {
-                            put("found", true)
-                            put("elapsedMs", elapsedMs)
-                            put("match", matchedEl.toString())
-                        }.toString())
-                    } else {
-                        textResult(buildJsonObject {
-                            put("found", false)
-                            put("elapsedMs", elapsedMs)
-                            put("query", query)
-                        }.toString())
-                    }
+                    val uiTree = if (satisfied && returnUi) ShizukuBridge.dumpUiTree(displayId) else null
+                    textResult(buildJsonObject {
+                        put("ok", satisfied)
+                        put("found", if (mode == "appear") satisfied else !satisfied)
+                        put("mode", mode)
+                        put("elapsedMs", elapsedMs)
+                        put("query", query)
+                        if (matchedEl != null) put("match", matchedEl.toString())
+                        if (uiTree != null) put("ui", uiTree)
+                    }.toString())
                 }
 
                 "swipe" -> {
@@ -1448,6 +1542,130 @@ class McpServer(private val context: Context) {
                         textResult(jsonFormat.encodeToString(out))
                     }
                 }
+
+                "get_foreground_app" -> {
+                    val (displayId, displayErr) = resolveDisplayId(args)
+                    if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
+                    val uid = AppConfig.getSandboxUserId(context)
+                    val actRes = ShizukuBridge.exec("dumpsys activity activities")
+                    var packageName = ""
+                    var activity = ""
+                    if (actRes.exitCode == 0) {
+                        val lines = actRes.stdout.lines()
+                        var inTargetDisplay = false
+                        val compRegex = Regex("""([a-zA-Z0-9._]+)/([a-zA-Z0-9.$_]+)""")
+                        for (rawLine in lines) {
+                            val trimmed = rawLine.trim()
+                            if (trimmed.startsWith("Display #")) {
+                                inTargetDisplay = trimmed.startsWith("Display #$displayId ") ||
+                                    trimmed == "Display #$displayId" ||
+                                    trimmed.startsWith("Display #$displayId:")
+                                continue
+                            }
+                            if (inTargetDisplay && (
+                                    trimmed.contains("topResumedActivity=") ||
+                                        trimmed.contains("mResumedActivity:") ||
+                                        trimmed.contains("ResumedActivity:")
+                                )
+                            ) {
+                                val m = compRegex.find(trimmed)
+                                if (m != null) {
+                                    packageName = m.groupValues[1]
+                                    activity = m.groupValues[2]
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    val imeRes = ShizukuBridge.exec("dumpsys input_method | grep -E 'mInputShown=|mIsInputViewShown=' | head -n 4")
+                    val keyboardVisible = imeRes.stdout.contains("mInputShown=true") ||
+                        imeRes.stdout.contains("mIsInputViewShown=true")
+                    val out = buildJsonObject {
+                        put("ok", true)
+                        put("displayId", displayId)
+                        put("sandboxUserId", uid)
+                        put("packageName", packageName)
+                        put("activity", activity)
+                        put("keyboardVisible", keyboardVisible)
+                    }
+                    textResult(jsonFormat.encodeToString(out))
+                }
+
+                "share_file_to_app" -> {
+                    requireShizuku() ?: return toolError(id, "Shizuku non connecté.")
+                    val isolated = AppConfig.isIsolationEnabled(context)
+                    val uid = AppConfig.getSandboxUserId(context)
+                    if (!isolated || uid <= 0) {
+                        return toolError(id, "Isolation sandbox inactive (sandboxUserId=$uid). Partage refusé hors profil isolé.")
+                    }
+                    val uri = args["uri"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (!SecurityValidators.validateMediaStoreUri(uri)) {
+                        return toolError(id, "Paramètre 'uri' invalide: URI MediaStore autorisée requise (ex. content://media/external/video/media/123).")
+                    }
+                    val pkg = args["package_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (pkg.isEmpty()) return rpcError(id, -32602, "package_name requis")
+                    val pinned = AppConfig.getPinnedApps(context)
+                    if (!pinned.contains(pkg)) {
+                        return toolError(id, "Accès refusé : '$pkg' n'est pas sélectionnée dans le tiroir d'applications.")
+                    }
+                    val (displayId, displayErr) = resolveDisplayId(args)
+                    if (displayId == null) return toolError(id, displayErr ?: "Écran virtuel inactif.")
+
+                    val qUri = SecurityValidators.shellQuote(uri)
+                    val requestedMime = args["mime_type"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val resolvedMime = if (requestedMime.isNotEmpty()) {
+                        if (!Regex("""^[a-zA-Z0-9.+\-]+/[a-zA-Z0-9.+\-*]+$""").matches(requestedMime)) {
+                            return toolError(id, "Paramètre 'mime_type' invalide: $requestedMime")
+                        }
+                        requestedMime
+                    } else {
+                        val mimeQuery = ShizukuBridge.exec("content query --user $uid --uri $qUri --projection mime_type")
+                        val detected = Regex("""mime_type=([a-zA-Z0-9.+\-]+/[a-zA-Z0-9.+\-]+)""")
+                            .find(mimeQuery.stdout)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                        detected.ifBlank {
+                            when {
+                                uri.contains("/video/") -> "video/*"
+                                uri.contains("/images/") -> "image/*"
+                                uri.contains("/audio/") -> "audio/*"
+                                else -> "*/*"
+                            }
+                        }
+                    }
+
+                    val installRes = ShizukuBridge.installAppInProfile(pkg, uid)
+                    if (installRes.exitCode != 0) {
+                        val err = installRes.stderr.ifBlank { installRes.stdout }.trim()
+                        return toolError(id, "Échec préparation de '$pkg' dans le sandbox (user $uid): $err")
+                    }
+                    if (AppConfig.isSandboxAudioMicMuted(context)) {
+                        ShizukuBridge.applySandboxAudioMicPolicyForPackage(pkg, uid, muted = true)
+                    }
+
+                    val qPkg = SecurityValidators.shellQuote(pkg)
+                    val qMime = SecurityValidators.shellQuote(resolvedMime)
+                    val cmd = "am start --user $uid --display $displayId " +
+                        "-a android.intent.action.SEND -t $qMime " +
+                        "--eu android.intent.extra.STREAM $qUri " +
+                        "-p $qPkg --grant-read-uri-permission -f 0x10000000"
+                    val res = ShizukuBridge.exec(cmd)
+                    if (res.exitCode != 0) {
+                        return toolError(id, formatCommandError(res))
+                    }
+                    markDisplayActivePackage(displayId, pkg)
+                    if (displayId == SandboxDisplayManager.displayId.value) {
+                        SandboxDisplayManager.requestImmediateFrame()
+                    }
+                    delay(450)
+                    textResult(buildJsonObject {
+                        put("ok", true)
+                        put("packageName", pkg)
+                        put("uri", uri)
+                        put("mimeType", resolvedMime)
+                        put("displayId", displayId)
+                        put("message", "Fichier partagé directement vers '$pkg' sur displayId=$displayId")
+                    }.toString())
+                }
+
                 else -> return rpcError(id, -32601, "Tool inconnu: $name")
             }
 
