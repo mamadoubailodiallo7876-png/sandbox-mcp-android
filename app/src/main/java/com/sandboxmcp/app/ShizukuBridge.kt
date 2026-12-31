@@ -660,9 +660,41 @@ object ShizukuBridge {
         }
     }
 
+    private val sandboxSystemCameraPackages = setOf(
+        "com.sec.android.app.camera",
+        "com.android.camera",
+        "com.android.camera2",
+        "com.google.android.GoogleCamera",
+        "com.oplus.camera",
+        "com.oneplus.camera",
+        "com.huawei.camera",
+        "com.xiaomi.camera"
+    )
+
+    private suspend fun listSandboxPackageUids(userId: Int): Map<String, Int> {
+        if (userId <= 0) return emptyMap()
+        val minUid = userId * 100000
+        val res = exec("pm list packages -U --user $userId")
+        if (res.exitCode != 0) return emptyMap()
+        val map = LinkedHashMap<String, Int>()
+        for (line in res.stdout.lineSequence()) {
+            val trimmed = line.trim()
+            if (!trimmed.startsWith("package:")) continue
+            val uidIdx = trimmed.indexOf(" uid:")
+            if (uidIdx <= 8) continue
+            val pkg = trimmed.substring(8, uidIdx).trim()
+            val uid = trimmed.substring(uidIdx + 5).trim().toIntOrNull() ?: continue
+            if (pkg.isNotEmpty() && uid >= minUid) {
+                map[pkg] = uid
+            }
+        }
+        return map
+    }
+
     /**
-     * Disables or re-enables front and rear cameras (CAMERA appop) strictly for a single package
-     * inside the isolated sandbox profile (never user 0).
+     * Disables or re-enables front and rear cameras strictly for a single package inside the
+     * isolated sandbox profile (never user 0). Uses UID-level + package-level CAMERA appops deny,
+     * runtime permission revoke/grant, and disable-user/enable for dedicated system camera apps.
      */
     suspend fun applySandboxCameraPolicyForPackage(
         packageName: String,
@@ -673,13 +705,31 @@ object ShizukuBridge {
             return CommandResult(-1, "", "Profil isolé requis (userId=$userId)")
         }
         val qPkg = shellQuote(packageName)
-        val camMode = if (disabled) "ignore" else "default"
-        return exec("cmd appops set --user $userId $qPkg CAMERA $camMode")
+        val minUid = userId * 100000
+        val camMode = if (disabled) "deny" else "default"
+        val sb = StringBuilder()
+        if (!disabled && packageName in sandboxSystemCameraPackages) {
+            sb.append("pm enable --user $userId $qPkg 2>/dev/null; ")
+        }
+        sb.append("u=\$(pm list packages -U --user $userId $qPkg 2>/dev/null | grep -m1 \"^package:\$(printf '%s' $qPkg) \" | sed -n 's/.*uid://p'); ")
+        sb.append("cmd appops set --user $userId $qPkg CAMERA $camMode 2>/dev/null; ")
+        sb.append("if [ -n \"\$u\" ] && [ \"\$u\" -ge $minUid ] 2>/dev/null; then cmd appops set --uid \"\$u\" CAMERA $camMode 2>/dev/null; fi; ")
+        if (disabled) {
+            sb.append("pm revoke --user $userId $qPkg android.permission.CAMERA 2>/dev/null; ")
+            if (packageName in sandboxSystemCameraPackages) {
+                sb.append("pm disable-user --user $userId $qPkg 2>/dev/null; ")
+            }
+        } else {
+            sb.append("pm grant --user $userId $qPkg android.permission.CAMERA 2>/dev/null; ")
+        }
+        sb.append("true")
+        return exec(sb.toString())
     }
 
     /**
      * Applies the sandbox camera disable policy to all apps present in the isolated sandbox
-     * profile (third-party sandbox packages + pinned drawer apps), strictly for --user <uid>.
+     * profile (third-party sandbox packages + pinned drawer apps + system camera apps), strictly
+     * for --user <uid> and UIDs >= userId * 100000 (never user 0).
      * Returns Pair(appliedCount, errorMessageOrNull).
      */
     suspend fun applySandboxCameraPolicyAll(disabled: Boolean): Pair<Int, String?> {
@@ -689,18 +739,39 @@ object ShizukuBridge {
         if (userId <= 0) return 0 to null
 
         val selfPkg = ctx.packageName
+        val uidMap = listSandboxPackageUids(userId)
         val packages = linkedSetOf<String>()
         packages.addAll(listSandboxThirdPartyPackages(userId))
         packages.addAll(AppConfig.getPinnedApps(ctx))
+        for (camPkg in sandboxSystemCameraPackages) {
+            if (camPkg in uidMap) packages.add(camPkg)
+        }
         packages.remove(selfPkg)
         if (packages.isEmpty()) return 0 to null
 
-        val camMode = if (disabled) "ignore" else "default"
-        val quotedList = packages.joinToString(" ") { shellQuote(it) }
-        val cmd = "for p in $quotedList; do " +
-            "cmd appops set --user $userId \"\$p\" CAMERA $camMode 2>/dev/null; " +
-            "done"
-        val res = exec(cmd)
+        val camMode = if (disabled) "deny" else "default"
+        val sb = StringBuilder()
+        for (pkg in packages) {
+            val qPkg = shellQuote(pkg)
+            val uid = uidMap[pkg]
+            if (!disabled && pkg in sandboxSystemCameraPackages) {
+                sb.append("pm enable --user $userId $qPkg 2>/dev/null; ")
+            }
+            sb.append("cmd appops set --user $userId $qPkg CAMERA $camMode 2>/dev/null; ")
+            if (uid != null && uid >= userId * 100000) {
+                sb.append("cmd appops set --uid $uid CAMERA $camMode 2>/dev/null; ")
+            }
+            if (disabled) {
+                sb.append("pm revoke --user $userId $qPkg android.permission.CAMERA 2>/dev/null; ")
+                if (pkg in sandboxSystemCameraPackages) {
+                    sb.append("pm disable-user --user $userId $qPkg 2>/dev/null; ")
+                }
+            } else {
+                sb.append("pm grant --user $userId $qPkg android.permission.CAMERA 2>/dev/null; ")
+            }
+        }
+        sb.append("true")
+        val res = exec(sb.toString())
         return if (res.exitCode == 0) {
             AppLogs.log(
                 if (disabled) "Caméras désactivées dans le sandbox (${packages.size} app(s), userId=$userId)"
@@ -708,7 +779,7 @@ object ShizukuBridge {
             )
             packages.size to null
         } else {
-            val err = res.stderr.ifBlank { res.stdout }.trim().ifBlank { "Échec appops" }
+            val err = res.stderr.ifBlank { res.stdout }.trim().ifBlank { "Échec blocage caméras" }
             0 to err
         }
     }
