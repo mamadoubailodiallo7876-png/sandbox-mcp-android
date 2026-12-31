@@ -427,7 +427,7 @@ class McpServer(private val context: Context) {
             }
         }))
 
-        add(toolDef("run_batch", "Enchaîne plusieurs actions MCP (launch_app, tap, tap_text, long_press, swipe, type_text, press_key, wait_for, get_ui_tree) en un seul appel sur un écran ou une session.", buildJsonObject {
+        add(toolDef("run_batch", "Enchaîne plusieurs actions MCP (launch_app, stop_app, share_file_to_app, get_foreground_app, tap, tap_text, long_press, swipe, type_text, press_key, wait_for, get_ui_tree, sleep) localement en un seul appel sur l'écran virtuel.", buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
                 putJsonObject("session_id") {
@@ -782,10 +782,11 @@ class McpServer(private val context: Context) {
                         return toolError(id, "Impossible de lire l'arbre UI de l'écran virtuel (displayId=$displayId) : $err")
                     }
                     val elements = obj.optJSONArray("elements")
-                    if (elements == null || elements.length() == 0) {
+                    val compacted = if (elements != null) compactUiElements(elements) else null
+                    if (compacted == null || compacted.length() == 0) {
                         textResult("Aucun élément visible sur l'écran virtuel (displayId=$displayId). Lance d'abord une application avec launch_app.")
                     } else {
-                        textResult(elements.toString())
+                        textResult(compacted.toString())
                     }
                 }
 
@@ -830,7 +831,7 @@ class McpServer(private val context: Context) {
                     }
                     if (returnUi) {
                         delay(waitMs.toLong())
-                        val uiTree = ShizukuBridge.dumpUiTree(displayId)
+                        val uiTree = dumpCompactUiTree(displayId)
                         textResult(buildJsonObject {
                             put("ok", true)
                             put("action", "Tap effectué à ($x, $y) sur displayId=$displayId")
@@ -889,7 +890,7 @@ class McpServer(private val context: Context) {
                     }
                     if (returnUi) {
                         delay(waitMs.toLong())
-                        val uiTree = ShizukuBridge.dumpUiTree(displayId)
+                        val uiTree = dumpCompactUiTree(displayId)
                         textResult(buildJsonObject {
                             put("ok", true)
                             put("action", "Tap effectué sur '$label' à ($x, $y) sur displayId=$displayId")
@@ -933,7 +934,7 @@ class McpServer(private val context: Context) {
                         if (elapsedMs >= timeoutMs) break
                         delay(600)
                     }
-                    val uiTree = if (satisfied && returnUi) ShizukuBridge.dumpUiTree(displayId) else null
+                    val uiTree = if (satisfied && returnUi) dumpCompactUiTree(displayId) else null
                     textResult(buildJsonObject {
                         put("ok", satisfied)
                         put("found", if (mode == "appear") satisfied else !satisfied)
@@ -1074,6 +1075,19 @@ class McpServer(private val context: Context) {
                                 put("error", "Récursion interdite : run_batch ne peut pas appeler run_batch.")
                             })
                             if (stopOnError) break
+                            continue
+                        }
+                        if (actionTool == "sleep") {
+                            val rawArgs = actionObj["args"] as? JsonObject ?: buildJsonObject {}
+                            val ms = (rawArgs["ms"]?.jsonPrimitive?.intOrNull ?: 500).coerceIn(50, 15000)
+                            delay(ms.toLong())
+                            completed++
+                            results.add(buildJsonObject {
+                                put("index", index)
+                                put("tool", "sleep")
+                                put("ok", true)
+                                put("output", "Pause de ${ms}ms effectuée.")
+                            })
                             continue
                         }
                         val rawArgs = actionObj["args"] as? JsonObject ?: buildJsonObject {}
@@ -1680,6 +1694,46 @@ class McpServer(private val context: Context) {
             AppLogs.log("Erreur tool $name: ${t.message}")
             toolError(id, t.message ?: "Erreur interne")
         }
+    }
+
+    private fun compactUiElements(elements: org.json.JSONArray): org.json.JSONArray {
+        val out = org.json.JSONArray()
+        for (i in 0 until elements.length()) {
+            val el = elements.optJSONObject(i) ?: continue
+            val text = el.optString("text", "").trim()
+            val desc = el.optString("contentDesc", "").trim()
+            val resId = el.optString("resourceId", "").trim()
+            val clickable = el.optBoolean("clickable", false)
+            val editable = el.optBoolean("editable", false)
+            val scrollable = el.optBoolean("scrollable", false)
+            if (text.isEmpty() && desc.isEmpty() && !clickable && !editable && !scrollable) {
+                continue
+            }
+            val compact = JSONObject()
+            if (text.isNotEmpty()) compact.put("text", text)
+            if (desc.isNotEmpty()) compact.put("contentDesc", desc)
+            if (resId.isNotEmpty()) compact.put("resourceId", resId)
+            if (el.has("centerX")) compact.put("centerX", el.optInt("centerX"))
+            if (el.has("centerY")) compact.put("centerY", el.optInt("centerY"))
+            if (el.has("bounds")) compact.put("bounds", el.optString("bounds"))
+            if (clickable) compact.put("clickable", true)
+            if (editable) compact.put("editable", true)
+            if (scrollable) compact.put("scrollable", true)
+            out.put(compact)
+        }
+        return out
+    }
+
+    private suspend fun dumpCompactUiTree(displayId: Int): String {
+        val raw = ShizukuBridge.dumpUiTree(displayId)
+        val obj = try {
+            JSONObject(raw)
+        } catch (_: Throwable) {
+            return raw
+        }
+        if (!obj.optBoolean("ok", false)) return raw
+        val elements = obj.optJSONArray("elements") ?: return "[]"
+        return compactUiElements(elements).toString()
     }
 
     private suspend fun findUiElements(

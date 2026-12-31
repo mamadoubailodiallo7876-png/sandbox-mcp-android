@@ -79,6 +79,7 @@ object ShizukuBridge {
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         shellService = null
+        clearProfileCaches()
         refreshStatus()
         AppLogs.log("Shizuku déconnecté")
     }
@@ -98,6 +99,7 @@ object ShizukuBridge {
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             shellService = IShellService.Stub.asInterface(service)
+            clearProfileCaches()
             refreshStatus()
             AppLogs.log("ShellService Shizuku connecté")
             SandboxDisplayManager.upgradeToPrivilegedIfNeeded()
@@ -105,6 +107,7 @@ object ShizukuBridge {
 
         override fun onServiceDisconnected(name: ComponentName?) {
             shellService = null
+            clearProfileCaches()
             refreshStatus()
             AppLogs.log("ShellService Shizuku déconnecté")
         }
@@ -309,6 +312,17 @@ object ShizukuBridge {
         return result
     }
 
+    @Volatile
+    private var verifiedProfileUserId: Int = -1
+    private val installedInProfileCache = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val resolvedComponentCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun clearProfileCaches() {
+        verifiedProfileUserId = -1
+        installedInProfileCache.clear()
+        resolvedComponentCache.clear()
+    }
+
     /**
      * Ensures a dedicated isolated Android profile exists and is started.
      * Returns Pair(userId, null) on success or Pair(-1, errorMessage) on failure.
@@ -318,10 +332,15 @@ object ShizukuBridge {
         val ctx = appContext ?: return -1 to "Contexte indisponible"
         if (shellService == null) return -1 to "Shizuku non connecté"
 
-        val existingUsers = listAndroidUsers()
         val savedId = AppConfig.getSandboxUserId(ctx)
+        if (savedId > 0 && verifiedProfileUserId == savedId) {
+            return savedId to null
+        }
+
+        val existingUsers = listAndroidUsers()
         if (savedId > 0 && existingUsers.containsKey(savedId)) {
             exec("am start-user $savedId")
+            verifiedProfileUserId = savedId
             return savedId to null
         }
 
@@ -331,6 +350,7 @@ object ShizukuBridge {
         if (namedMatch != null) {
             AppConfig.setSandboxUserId(ctx, namedMatch.key)
             exec("am start-user ${namedMatch.key}")
+            verifiedProfileUserId = namedMatch.key
             AppLogs.log("Profil isolé existant détecté (userId=${namedMatch.key})")
             return namedMatch.key to null
         }
@@ -354,6 +374,7 @@ object ShizukuBridge {
                 AppConfig.setSandboxUserId(ctx, createdId)
                 exec("am start-user $createdId")
                 delay(400)
+                verifiedProfileUserId = createdId
                 AppLogs.log("Profil isolé créé (userId=$createdId)")
                 return createdId to null
             }
@@ -368,14 +389,20 @@ object ShizukuBridge {
     }
 
     suspend fun installAppInProfile(packageName: String, userId: Int): CommandResult {
+        val cacheKey = "$userId:$packageName"
+        if (installedInProfileCache.contains(cacheKey)) {
+            return CommandResult(0, "Déjà installé dans user $userId (cache)", "")
+        }
         val check = exec("pm list packages --user $userId ${shellQuote(packageName)}")
         val alreadyInstalled = check.exitCode == 0 &&
             check.stdout.lineSequence().any { it.trim() == "package:$packageName" }
         if (alreadyInstalled) {
+            installedInProfileCache.add(cacheKey)
             return CommandResult(0, "Déjà installé dans user $userId", "")
         }
         val res = exec("pm install-existing --user $userId ${shellQuote(packageName)}")
         if (res.exitCode == 0) {
+            installedInProfileCache.add(cacheKey)
             AppLogs.log("App isolée installée : $packageName (userId=$userId)")
         }
         return res
@@ -395,6 +422,8 @@ object ShizukuBridge {
 
     suspend fun uninstallAppFromProfile(packageName: String, userId: Int): CommandResult {
         invalidateAppItemCache(packageName)
+        installedInProfileCache.remove("$userId:$packageName")
+        resolvedComponentCache.remove("$userId:$packageName")
         return exec("pm uninstall --user $userId ${shellQuote(packageName)}")
     }
 
@@ -407,6 +436,7 @@ object ShizukuBridge {
         val res = exec("pm remove-user $userId")
         if (res.exitCode == 0) {
             invalidateAppItemCache()
+            clearProfileCaches()
             AppConfig.setSandboxUserId(ctx, -1)
             AppLogs.log("Profil isolé supprimé (userId=$userId)")
         }
@@ -655,21 +685,27 @@ object ShizukuBridge {
             0
         }
 
-        val component = ctx?.packageManager
-            ?.getLaunchIntentForPackage(packageName)
-            ?.component
-            ?.flattenToShortString()
-
-        val targetComponent = component ?: run {
-            val launcherRes = exec(
-                "cmd package resolve-activity --brief --user $targetUserId " +
-                    "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER " +
-                    "${shellQuote(packageName)} | tail -n 1"
-            )
-            launcherRes.stdout.trim().takeIf { it.contains("/") } ?: run {
-                val fallbackRes = exec("cmd package resolve-activity --brief --user $targetUserId ${shellQuote(packageName)} | tail -n 1")
-                fallbackRes.stdout.trim().takeIf { it.contains("/") }.orEmpty()
+        val compCacheKey = "$targetUserId:$packageName"
+        val targetComponent = resolvedComponentCache[compCacheKey] ?: run {
+            val hostComp = ctx?.packageManager
+                ?.getLaunchIntentForPackage(packageName)
+                ?.component
+                ?.flattenToShortString()
+            val resolved = hostComp ?: run {
+                val launcherRes = exec(
+                    "cmd package resolve-activity --brief --user $targetUserId " +
+                        "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER " +
+                        "${shellQuote(packageName)} | tail -n 1"
+                )
+                launcherRes.stdout.trim().takeIf { it.contains("/") } ?: run {
+                    val fallbackRes = exec("cmd package resolve-activity --brief --user $targetUserId ${shellQuote(packageName)} | tail -n 1")
+                    fallbackRes.stdout.trim().takeIf { it.contains("/") }.orEmpty()
+                }
             }
+            if (resolved.isNotBlank()) {
+                resolvedComponentCache[compCacheKey] = resolved
+            }
+            resolved
         }
 
         if (targetComponent.isBlank()) {
