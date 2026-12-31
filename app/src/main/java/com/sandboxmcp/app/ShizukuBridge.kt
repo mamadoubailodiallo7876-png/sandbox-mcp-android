@@ -671,30 +671,11 @@ object ShizukuBridge {
         "com.xiaomi.camera"
     )
 
-    private suspend fun listSandboxPackageUids(userId: Int): Map<String, Int> {
-        if (userId <= 0) return emptyMap()
-        val minUid = userId * 100000
-        val res = exec("pm list packages -U --user $userId")
-        if (res.exitCode != 0) return emptyMap()
-        val map = LinkedHashMap<String, Int>()
-        for (line in res.stdout.lineSequence()) {
-            val trimmed = line.trim()
-            if (!trimmed.startsWith("package:")) continue
-            val uidIdx = trimmed.indexOf(" uid:")
-            if (uidIdx <= 8) continue
-            val pkg = trimmed.substring(8, uidIdx).trim()
-            val uid = trimmed.substring(uidIdx + 5).trim().toIntOrNull() ?: continue
-            if (pkg.isNotEmpty() && uid >= minUid) {
-                map[pkg] = uid
-            }
-        }
-        return map
-    }
-
     /**
-     * Disables or re-enables front and rear cameras strictly for a single package inside the
-     * isolated sandbox profile (never user 0). Uses UID-level + package-level CAMERA appops deny,
-     * runtime permission revoke/grant, and disable-user/enable for dedicated system camera apps.
+     * Cuts or restores camera access strictly for a single package inside the isolated sandbox
+     * profile (never user 0), without disabling any app or revoking its runtime permission.
+     * Uses package + UID CAMERA appops ignore and Android's revoked-compat permission flag
+     * (required on Android 14/15/16 / One UI 7 so runtime-permission CAMERA ignore takes effect).
      */
     suspend fun applySandboxCameraPolicyForPackage(
         packageName: String,
@@ -705,31 +686,30 @@ object ShizukuBridge {
             return CommandResult(-1, "", "Profil isolé requis (userId=$userId)")
         }
         val qPkg = shellQuote(packageName)
-        val minUid = userId * 100000
-        val camMode = if (disabled) "deny" else "default"
-        val sb = StringBuilder()
-        if (!disabled && packageName in sandboxSystemCameraPackages) {
-            sb.append("pm enable --user $userId $qPkg 2>/dev/null; ")
-        }
-        sb.append("u=\$(pm list packages -U --user $userId $qPkg 2>/dev/null | grep -m1 \"^package:\$(printf '%s' $qPkg) \" | sed -n 's/.*uid://p'); ")
-        sb.append("cmd appops set --user $userId $qPkg CAMERA $camMode 2>/dev/null; ")
-        sb.append("if [ -n \"\$u\" ] && [ \"\$u\" -ge $minUid ] 2>/dev/null; then cmd appops set --uid \"\$u\" CAMERA $camMode 2>/dev/null; fi; ")
-        if (disabled) {
-            sb.append("pm revoke --user $userId $qPkg android.permission.CAMERA 2>/dev/null; ")
-            if (packageName in sandboxSystemCameraPackages) {
-                sb.append("pm disable-user --user $userId $qPkg 2>/dev/null; ")
-            }
+        val camMode = if (disabled) "ignore" else "default"
+        val flagCmd = if (disabled) {
+            "cmd package set-permission-flags --user $userId $qPkg android.permission.CAMERA revoked-compat 2>/dev/null; "
         } else {
-            sb.append("pm grant --user $userId $qPkg android.permission.CAMERA 2>/dev/null; ")
+            "cmd package clear-permission-flags --user $userId $qPkg android.permission.CAMERA revoked-compat 2>/dev/null; "
         }
-        sb.append("true")
-        return exec(sb.toString())
+        val restoreEnabled = if (packageName in sandboxSystemCameraPackages) {
+            "pm enable --user $userId $qPkg 2>/dev/null; "
+        } else {
+            ""
+        }
+        return exec(
+            restoreEnabled +
+                "cmd appops set --user $userId $qPkg CAMERA $camMode 2>/dev/null; " +
+                "cmd appops set --user $userId --uid $qPkg CAMERA $camMode 2>/dev/null; " +
+                flagCmd +
+                "true"
+        )
     }
 
     /**
-     * Applies the sandbox camera disable policy to all apps present in the isolated sandbox
-     * profile (third-party sandbox packages + pinned drawer apps + system camera apps), strictly
-     * for --user <uid> and UIDs >= userId * 100000 (never user 0).
+     * Cuts or restores camera access for all apps in the isolated sandbox profile (third-party
+     * sandbox packages + pinned drawer apps + system camera packages), strictly for --user <uid>
+     * (never user 0), without disabling any application.
      * Returns Pair(appliedCount, errorMessageOrNull).
      */
     suspend fun applySandboxCameraPolicyAll(disabled: Boolean): Pair<Int, String?> {
@@ -739,47 +719,47 @@ object ShizukuBridge {
         if (userId <= 0) return 0 to null
 
         val selfPkg = ctx.packageName
-        val uidMap = listSandboxPackageUids(userId)
         val packages = linkedSetOf<String>()
         packages.addAll(listSandboxThirdPartyPackages(userId))
         packages.addAll(AppConfig.getPinnedApps(ctx))
-        for (camPkg in sandboxSystemCameraPackages) {
-            if (camPkg in uidMap) packages.add(camPkg)
+        val allUserPkgsRes = exec("pm list packages --user $userId")
+        if (allUserPkgsRes.exitCode == 0) {
+            for (line in allUserPkgsRes.stdout.lineSequence()) {
+                val pkg = line.trim().removePrefix("package:")
+                if (pkg in sandboxSystemCameraPackages) {
+                    packages.add(pkg)
+                }
+            }
         }
         packages.remove(selfPkg)
         if (packages.isEmpty()) return 0 to null
 
-        val camMode = if (disabled) "deny" else "default"
+        val camMode = if (disabled) "ignore" else "default"
+        val flagOp = if (disabled) "set-permission-flags" else "clear-permission-flags"
         val sb = StringBuilder()
-        for (pkg in packages) {
-            val qPkg = shellQuote(pkg)
-            val uid = uidMap[pkg]
-            if (!disabled && pkg in sandboxSystemCameraPackages) {
-                sb.append("pm enable --user $userId $qPkg 2>/dev/null; ")
-            }
-            sb.append("cmd appops set --user $userId $qPkg CAMERA $camMode 2>/dev/null; ")
-            if (uid != null && uid >= userId * 100000) {
-                sb.append("cmd appops set --uid $uid CAMERA $camMode 2>/dev/null; ")
-            }
-            if (disabled) {
-                sb.append("pm revoke --user $userId $qPkg android.permission.CAMERA 2>/dev/null; ")
-                if (pkg in sandboxSystemCameraPackages) {
-                    sb.append("pm disable-user --user $userId $qPkg 2>/dev/null; ")
-                }
-            } else {
-                sb.append("pm grant --user $userId $qPkg android.permission.CAMERA 2>/dev/null; ")
+        // Ensure no system camera app was left disabled by an older version
+        for (camPkg in sandboxSystemCameraPackages) {
+            if (camPkg in packages) {
+                sb.append("pm enable --user $userId ${shellQuote(camPkg)} 2>/dev/null; ")
             }
         }
-        sb.append("true")
+        val quotedList = packages.joinToString(" ") { shellQuote(it) }
+        sb.append(
+            "for p in $quotedList; do " +
+                "cmd appops set --user $userId \"\$p\" CAMERA $camMode 2>/dev/null; " +
+                "cmd appops set --user $userId --uid \"\$p\" CAMERA $camMode 2>/dev/null; " +
+                "cmd package $flagOp --user $userId \"\$p\" android.permission.CAMERA revoked-compat 2>/dev/null; " +
+                "done; true"
+        )
         val res = exec(sb.toString())
         return if (res.exitCode == 0) {
             AppLogs.log(
-                if (disabled) "Caméras désactivées dans le sandbox (${packages.size} app(s), userId=$userId)"
+                if (disabled) "Caméras coupées dans le sandbox (${packages.size} app(s), userId=$userId)"
                 else "Caméras réactivées dans le sandbox (${packages.size} app(s), userId=$userId)"
             )
             packages.size to null
         } else {
-            val err = res.stderr.ifBlank { res.stdout }.trim().ifBlank { "Échec blocage caméras" }
+            val err = res.stderr.ifBlank { res.stdout }.trim().ifBlank { "Échec coupure caméras" }
             0 to err
         }
     }
